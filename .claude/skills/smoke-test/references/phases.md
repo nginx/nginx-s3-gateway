@@ -77,7 +77,12 @@ APPEND_SLASH_FOR_POSSIBLE_DIRECTORY=true`.
 Recreate with `PROVIDE_INDEX_PAGE=true` (listing still on):
 
 6. `GET BASE/statichost/` → 200; body identical to
-   `test/data/bucket-1/statichost/index.html`.
+   `test/data/bucket-1/statichost/index.html`. Also
+   `GET BASE/statichost/gh649-large-index/` → 200 with the generated
+   2 MiB body: the index probe is a HEAD, so an index larger than
+   `js_fetch_max_response_buffer_size` must not 404. Listing must be
+   on — the probe only runs behind `@s3PreListing` — so run this
+   before probe 7 turns listing off. **pin #649**
 7. `GET BASE/statichost/noindexdir/` → directory has no `index.html`;
    with listing on this falls back to a listing — expect 200 HTML
    containing `noindex.html`. Recreate with `ALLOW_DIRECTORY_LIST=false
@@ -107,7 +112,7 @@ file has a pass-through key for it):
     else in the query string is still stripped.
 
 Covers: listing-prefix HOLE, append-slash contract, URI-escaping surface,
-marker pagination (`DIRECTORY_LISTING_PAGE_SIZE`).
+marker pagination (`DIRECTORY_LISTING_PAGE_SIZE`), #649 large-index pin.
 
 ---
 
@@ -138,7 +143,8 @@ PREFIX_LEADING_DIRECTORY_PATH=/b`:
 7. `GET BASE/tostrip/e.txt` → 200 (strip then prefix compose).
 
 Recreate with `PREFIX_LEADING_DIRECTORY_PATH=/statichost
-PROVIDE_INDEX_PAGE=true`:
+ALLOW_DIRECTORY_LIST=true PROVIDE_INDEX_PAGE=true` (listing on — the
+index probe only runs behind `@s3PreListing`):
 
 8. `GET BASE/` → 200; body identical to `statichost/index.html` (the
    index probe must not double-apply the prefix). **pin #577**

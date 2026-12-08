@@ -458,7 +458,7 @@ function testS3uri() {
             '/a/c/ramen.jpg');
 
         // Directory URIs, shaped like the requests loadContent() probes
-        // with. The runner env leaves PROVIDE_INDEX_PAGE unset, so no index
+        // with. The runner env sets PROVIDE_INDEX_PAGE=false, so no index
         // page suffix is appended here.
         check('path', undefined, '/a/c/', `/${bucket}/a/c/`);
         check('path', { preserveBasePath: true }, '/a/c/', '/a/c/');
@@ -942,11 +942,251 @@ async function testEc2CredentialRetrieval() {
     }
 }
 
+async function testLoadContent() {
+    printHeader('testLoadContent');
+
+    const savedStyle = process.env['S3_STYLE'];
+    const savedFetch = globalThis.ngx.fetch;
+
+    function makeRequest(state, cacheControl) {
+        const r = {
+            method: 'GET',
+            variables: {
+                uri_path: '/statichost/dir/',
+                uri_full_path: '/dir/',
+                forIndexPage: 'true',
+                index_from_directory: '0'
+            },
+            internalRedirect: function(target) {
+                state.redirectedTo = target;
+            },
+            log: function(msg) {
+                console.log(msg);
+            },
+            error: function(msg) {
+                state.loggedError = msg;
+                console.log(msg);
+            }
+        };
+        if (cacheControl !== undefined) {
+            r.headersIn = {
+                'Cache-Control': cacheControl
+            };
+        }
+        return r;
+    }
+
+    try {
+        // The runner selects each configuration before module import.
+        if (process.env['PROVIDE_INDEX_PAGE'] !== 'true') {
+            let fetchCalled = false;
+            globalThis.ngx.fetch = function() {
+                fetchCalled = true;
+                return Promise.resolve({ status: 200 });
+            };
+            const disabledState = { redirectedTo: null, loggedError: null };
+            await s3gateway.loadContent(makeRequest(disabledState));
+            if (fetchCalled || disabledState.redirectedTo !== '@s3Directory') {
+                throw 'Disabled index pages must select the listing without a probe';
+            }
+            return;
+        }
+
+        // With PROVIDE_INDEX_PAGE enabled and path-style addressing, the
+        // loopback probe must target the client-facing path without the
+        // bucket prefix or PREFIX_LEADING_DIRECTORY_PATH rewrite (GH-210,
+        // GH-575) and use HEAD so njs never buffers the index body (GH-649).
+        process.env['S3_STYLE'] = 'path';
+
+        let fetchedUrl = null;
+        let fetchedOptions = null;
+        globalThis.ngx.fetch = function(url, options) {
+            fetchedUrl = url;
+            fetchedOptions = options;
+            return Promise.resolve({ status: 200 });
+        };
+        const foundState = { redirectedTo: null, loggedError: null };
+        const foundRequest = makeRequest(foundState);
+        await s3gateway.loadContent(foundRequest);
+        // Dockerfile.unprivileged rewrites the module's loopback port.
+        // The bind-mounted test must accept both supported image variants.
+        if (fetchedUrl !== 'http://127.0.0.1:80/dir/index.html' &&
+            fetchedUrl !== 'http://127.0.0.1:8080/dir/index.html') {
+            throw 'Unexpected loopback probe URL.\n' +
+                `Actual:   [${fetchedUrl}]\n` +
+                'Expected: [http://127.0.0.1:<80 or 8080>/dir/index.html]';
+        }
+        if (!fetchedOptions || fetchedOptions.method !== 'HEAD') {
+            throw 'Expected loopback probe to use HEAD.\n' +
+                `Actual:   [${fetchedOptions ? fetchedOptions.method : undefined}]\n` +
+                'Expected: [HEAD]';
+        }
+        if ('headers' in fetchedOptions) {
+            throw 'Expected no headers on probe when client sent no Cache-Control.';
+        }
+        if (foundState.redirectedTo !== '/dir/index.html') {
+            throw 'Expected redirect to /dir/index.html on 200 probe.\n' +
+                `Actual:   [${foundState.redirectedTo}]\n` +
+                'Expected: [/dir/index.html]';
+        }
+
+        if (foundRequest.variables.index_from_directory !== '1') {
+            throw 'Directory-selected index must enable delivery-error fallback';
+        }
+
+        // Forward Cache-Control verbatim for either client method; nginx's
+        // existing token-aware map, not JavaScript, decides whether to bypass.
+        const clientMethods = ['GET', 'HEAD'];
+        for (let i = 0; i < clientMethods.length; i++) {
+            fetchedOptions = null;
+            const bypassState = { redirectedTo: null, loggedError: null };
+            const bypassRequest = makeRequest(bypassState, 'max-age=0, no-cache');
+            bypassRequest.method = clientMethods[i];
+            bypassRequest.headersIn['Authorization'] = 'client-only';
+            await s3gateway.loadContent(bypassRequest);
+            if (!fetchedOptions || fetchedOptions.method !== 'HEAD' || !fetchedOptions.headers ||
+                fetchedOptions.headers['Cache-Control'] !== 'max-age=0, no-cache' ||
+                Object.keys(fetchedOptions.headers).length !== 1) {
+                throw 'Expected HEAD probe to forward only Cache-Control verbatim';
+            }
+            if (bypassState.redirectedTo !== '/dir/index.html') {
+                throw 'Expected redirect to /dir/index.html on 200 no-cache probe';
+            }
+        }
+
+        // A 404 probe response falls back to @s3Directory.
+        globalThis.ngx.fetch = function() {
+            return Promise.resolve({ status: 404 });
+        };
+        const missingState = { redirectedTo: null, loggedError: null };
+        await s3gateway.loadContent(makeRequest(missingState));
+        if (missingState.redirectedTo !== '@s3Directory') {
+            throw 'Expected @s3Directory on 404 probe.\n' +
+                `Actual:   [${missingState.redirectedTo}]\n` +
+                'Expected: [@s3Directory]';
+        }
+
+        // Any other status redirects to @error500.
+        globalThis.ngx.fetch = function() {
+            return Promise.resolve({ status: 500 });
+        };
+        const errorStatusState = { redirectedTo: null, loggedError: null };
+        await s3gateway.loadContent(makeRequest(errorStatusState));
+        if (errorStatusState.redirectedTo !== '@error500') {
+            throw 'Expected @error500 on 500 probe.\n' +
+                `Actual:   [${errorStatusState.redirectedTo}]\n` +
+                'Expected: [@error500]';
+        }
+
+        // A rejected ngx.fetch logs at error level and redirects to @error500
+        // rather than dying with an unhandled promise rejection (which
+        // @s3PreListing's error_page would sanitize into a 404).
+        globalThis.ngx.fetch = function() {
+            return Promise.reject('connect() failed');
+        };
+        const rejectState = { redirectedTo: null, loggedError: null };
+        await s3gateway.loadContent(makeRequest(rejectState));
+        if (rejectState.redirectedTo !== '@error500') {
+            throw 'Expected @error500 when ngx.fetch rejects.\n' +
+                `Actual:   [${rejectState.redirectedTo}]\n` +
+                'Expected: [@error500]';
+        }
+        if (!rejectState.loggedError ||
+            rejectState.loggedError.indexOf('Index probe failed for /dir/index.html: connect() failed') === -1) {
+            throw 'Expected r.error to log the probe failure.\n' +
+                `Actual:   [${rejectState.loggedError}]`;
+        }
+    } finally {
+        restoreEnv('S3_STYLE', savedStyle);
+        globalThis.ngx.fetch = savedFetch;
+    }
+}
+
+function testIndexErrorDirectRequest() {
+    printHeader('testIndexErrorDirectRequest');
+    let redirectedTo = null;
+    const r = { variables: { index_from_directory: '0' } };
+    r.internalRedirect = function(target) {
+        redirectedTo = target;
+    };
+    // Direct requests must not list a parent directory, even with both
+    // features enabled. No credentials or signing variables are needed.
+    s3gateway.indexError(r);
+    if (redirectedTo !== '@error404') {
+        throw 'Direct index errors must remain sanitized 404s';
+    }
+    if (process.env['PROVIDE_INDEX_PAGE'] !== 'true') {
+        r.variables.index_from_directory = '1';
+        s3gateway.indexError(r);
+        if (redirectedTo !== '@error404') {
+            throw 'Disabled index pages must not enable index-error listing fallback';
+        }
+    }
+}
+
+function testIndexErrorRebuildsRequest() {
+    printHeader('testIndexErrorRebuildsRequest');
+    const savedStyle = process.env['S3_STYLE'];
+    const savedSignatureVersion = process.env['AWS_SIGS_VERSION'];
+    const savedToken = process.env['AWS_SESSION_TOKEN'];
+    const signatureVersions = ['2', '4'];
+    try {
+        process.env['S3_STYLE'] = 'path';
+        // SigV2 requires long-lived credentials; the runner also executes
+        // this file with a token to exercise the other credential paths.
+        delete process.env['AWS_SESSION_TOKEN'];
+        for (let i = 0; i < signatureVersions.length; i++) {
+            process.env['AWS_SIGS_VERSION'] = signatureVersions[i];
+            let redirectedTo = null;
+            const r = {
+                method: 'GET',
+                variables: {
+                    uri_path: '/statichost/dir/',
+                    forIndexPage: 'true',
+                    index_from_directory: '1',
+                    s3_host: 'unit.test',
+                    s3uri: '/unit_test/statichost/dir/index.html',
+                    s3auth: 'old index signature',
+                    httpDate: 'old date',
+                    awsDate: 'old date'
+                }
+            };
+            r.log = function(msg) { console.log(msg); };
+            r.internalRedirect = function(target) { redirectedTo = target; };
+            s3gateway.indexError(r);
+            const expectedUri = '/unit_test?delimiter=%2F&prefix=statichost%2Fdir%2F';
+            if (redirectedTo !== '@s3Directory' || r.variables.s3uri !== expectedUri ||
+                r.variables.forIndexPage !== 'false' || r.variables.index_from_directory !== '0') {
+                throw 'Index error must replace the cached index URI with the original listing URI';
+            }
+            const date = signatureVersions[i] === '2' ? r.variables.httpDate : r.variables.awsDate;
+            if (date === 'old date' || r.variables.s3auth === 'old index signature' ||
+                r.variables.s3auth !== s3gateway.s3auth(r)) {
+                throw 'Index error must refresh both the signature and its date';
+            }
+            s3gateway.indexError(r);
+            if (redirectedTo !== '@error404') {
+                throw 'Index delivery fallback must be limited to one attempt';
+            }
+        }
+    } finally {
+        restoreEnv('S3_STYLE', savedStyle);
+        restoreEnv('AWS_SIGS_VERSION', savedSignatureVersion);
+        restoreEnv('AWS_SESSION_TOKEN', savedToken);
+    }
+}
+
 function printHeader(testName) {
     console.log(`\n## ${testName}`);
 }
 
 async function test() {
+    testIndexErrorDirectRequest();
+    if (process.env['PROVIDE_INDEX_PAGE'] === 'true') {
+        await testLoadContent();
+        testIndexErrorRebuildsRequest();
+        return;
+    }
     testEncodeURIComponent();
     testSplitCachedValues();
     testIsHeaderToBeStripped();
@@ -964,6 +1204,7 @@ async function test() {
     testEscapeURIPathPreservesDoubleSlashes();
     await testEcsCredentialRetrieval();
     await testEc2CredentialRetrieval();
+    await testLoadContent();
 }
 
 test();

@@ -229,7 +229,26 @@ will look like the following:
 When `PROVIDE_INDEX_PAGE` environment variable is set to `true`, the gateway will
 transform `/some/path/` to `/some/path/index.html` when retrieving from S3.  
 Default of "index.html" can be edited in `s3gateway.js`.
-It will also return a relative redirect from `/some/path` to `/some/path/`
+
+When directory listing is also enabled, the gateway first probes the index
+with HEAD so that large index pages do not need to fit in the njs fetch
+buffer. If the probe misses, or index delivery receives an error handled by
+the gateway's error-sanitization configuration, it falls back to the directory
+listing. A failure after response headers have been sent cannot use this fallback.
+This includes an index whose metadata is readable but whose body is unavailable,
+such as an archived S3 object awaiting restoration. Direct requests to
+`/some/path/index.html` retain the usual sanitized error response.
+
+The HEAD probe and index GET use separate cache entries. A cold directory
+GET can therefore require both an origin HEAD and an origin GET. A cached
+HEAD miss can select a listing even after a direct index GET has refreshed
+the page's cache entry. Likewise, a cold HEAD probe during an origin outage
+can prevent directory navigation from using an otherwise cached index GET.
+To refresh the probe as well as the selected page, enable
+`PROXY_CACHE_BYPASS_NO_CACHE` and send `Cache-Control: no-cache` to the
+directory URL. Loopback probe transport failures return 500.
+
+The gateway also returns a relative redirect from `/some/path` to `/some/path/`
 when S3 returns 404 on `/some/path` if
 `APPEND_SLASH_FOR_POSSIBLE_DIRECTORY` is set. Relative redirects preserve the
 viewer-visible path for direct and reverse-proxy deployments without relying
@@ -324,6 +343,9 @@ cache. With error sanitization enabled (the default), a cached error is held as 
 shared memory zone and never appears as a file under `/var/cache/nginx/s3_proxy`, so an empty cache directory does
 not prove that no error is being served from the cache.
 
+For a directory-selected index, an intercepted error instead triggers the listing fallback described under
+[Static Site Hosting](#static-site-hosting); the original index error and the listing retain separate cache entries.
+
 Caching `403`s is intentional: it shields the origin from request storms against denied objects. Deployments that
 prefer origin pressure over masking can lower `PROXY_CACHE_VALID_FORBIDDEN`, or set it to `0s` to not cache `403`s at
 all, so every request reaches the origin. As with all `PROXY_CACHE_VALID_*` settings, caching headers returned by the
@@ -350,7 +372,9 @@ the slice cache as well.
 A bypassing request only refreshes the canonical S3 cache entries it actually touches. Cache entries are scoped per
 request method and per cache zone: full-body `GET` responses, `HEAD` responses, and each slice of a byte-range response
 are cached independently, so for example a hard-refreshed `GET` does not refresh the `HEAD` entry or any cached slices
-for the same object. If two viewer-visible URLs resolve to the same effective S3 URI, a bypass through either URL
+for the same object. Directory index selection is an exception: with listing and index pages enabled, a directory
+request also makes a HEAD probe and forwards `Cache-Control` to it, refreshing that entry when bypass is enabled.
+If two viewer-visible URLs resolve to the same effective S3 URI, a bypass through either URL
 refreshes the shared entry. In particular, a `no-cache` byte-range request re-fetches only the slices covered by its
 `Range` header — if the object changed in S3, the remaining slices keep the previous version until they expire, and
 NGINX's slice module aborts responses that would mix slices from two object versions (`etag mismatch in slice response`
@@ -1108,8 +1132,10 @@ The default behavior of the container is to return a `404` error message for any
 implemented as a security feature to sanitize any error response from the S3 bucket being proxied. For container
 debugging purposes, this sanitization can be turned off by commenting out the `error_page` line shown below within
 [`s3_location_common.conf.template`][s3-location-common-template] (the object-proxying path — its list omits `404`,
-which is routed to trailing-slash handling instead) and all three equivalent `error_page` lines in
+which is routed to trailing-slash handling instead) and all three corresponding `error_page` lines in
 [`default.conf.template`][default-conf-template] (directory listings and index pages, whose lists do include `404`).
+The index-page line targets `@s3IndexError`: it falls back to a listing for a directory-selected index and otherwise
+returns a sanitized `404`. Commenting out that line disables this fallback too.
 The templates are re-rendered on every container start, so rather than rebuilding the image you can bind-mount an
 edited copy of a template over its path under `/etc/nginx/templates/`.
 
