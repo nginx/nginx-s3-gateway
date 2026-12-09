@@ -263,6 +263,7 @@ generate_tls_test_certs() {
 
 integration_test_data() {
   write_special_character_fixture
+  write_large_index_fixture
 
   p "Starting Docker Compose Environment"
   # COMPOSE_COMPATIBILITY=true Supports older style compose filenames with _ vs -
@@ -369,6 +370,16 @@ integration_test_directory_listing_pagination() {
   # The same signature-version proof integration_test performs: the v2 leg
   # exists to exercise marker signing under SigV2, which is only proven if
   # the gateway actually ran with v2 signatures.
+  assert_gateway_sig_version "${sigs_version}"
+}
+
+integration_test_index_fallback() {
+  local sigs_version=$1 bypass=$2
+  p "Testing index delivery fallback (v${sigs_version}, bypass=${bypass})"
+  COMPOSE_COMPATIBILITY=true AWS_SIGS_VERSION="${sigs_version}" ALLOW_DIRECTORY_LIST=1 PROVIDE_INDEX_PAGE=1 APPEND_SLASH_FOR_POSSIBLE_DIRECTORY=0 STRIP_LEADING_DIRECTORY_PATH=/tostrip PREFIX_LEADING_DIRECTORY_PATH=/statichost DIRECTORY_LISTING_PAGE_SIZE="" PROXY_CACHE_BYPASS_NO_CACHE="${bypass}" compose up -d
+  wait_for_gateway
+  bash "${test_dir}/integration/test_index_fallback.sh" "${test_server}" "${test_dir}" \
+    "${bypass}" "${s3_origin_server}" "${s3_origin_bucket}" "${s3_origin_user}" "${s3_origin_passwd}"
   assert_gateway_sig_version "${sigs_version}"
 }
 
@@ -992,6 +1003,9 @@ p "Testing directory listing pagination with AWS Signature V2 and prefix leading
 integration_test_directory_listing_pagination 2 "/b"
 
 compose stop nginx-s3-gateway # Restart with new config
+
+integration_test_index_fallback 2 false
+integration_test_index_fallback 4 true
 
 p "Testing proxy cache bypass with PROXY_CACHE_BYPASS_NO_CACHE=false (default)"
 integration_test_cache_bypass "false"

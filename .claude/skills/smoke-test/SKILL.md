@@ -64,7 +64,8 @@ All read-only. Do this in every mode.
    the docs that no phase covers gets an improvised probe and, if it
    misbehaves, a `coverage-gap` finding.
 4. Find the data-seeding function (`seed_origin_data`) and the fixture
-   writer (`write_special_character_fixture`) in
+   writers (`write_special_character_fixture` and
+   `write_large_index_fixture`) in
    `test/integration/compose_stack_lib.sh`. The bucket name and the data
    directory (`test/data/<bucket>/`) reach them as sourcing arguments (the
    literal is the compose file's `S3_BUCKET_NAME`), and the CLI client they
@@ -109,12 +110,14 @@ export AWS_SIGS_VERSION=4 ALLOW_DIRECTORY_LIST=false \
 docker compose -f test/docker-compose.yaml -p ngt up -d
 ```
 
-Seed by replicating the discovered recipe: register a CLI alias for the
-origin using the credentials from the compose file, create the bucket
-(ignore-existing), copy every entry under `test/data/<bucket>/` into it,
-and write the runtime-generated special-character object the suite's data
-function creates. If the CLI client is not installed on the host, run its
-container image attached to the stack's network (`--network ngt_default`).
+Seed by replicating the discovered recipe with the credentials from the
+compose file. Generate the fixtures before uploading: the special-character
+object (except on Windows) and the 2 MiB
+`statichost/gh649-large-index/index.html`. Create the bucket if needed,
+then upload the contents of `test/data/<bucket>/`, excluding hidden files
+as `seed_origin_data` does. If the CLI client is not
+installed on the host, run its container image attached to the stack's
+network (`--network ngt_default`).
 
 Readiness gate: poll `http://localhost:8989/health` until it returns 200
 (timeout ~30 s). This also exercises the gateway's health endpoint, which

@@ -23,6 +23,8 @@
 # Every test/unit/*_test.js file is discovered by glob and runs twice: once
 # without AWS_SESSION_TOKEN and once with it, because credential handling
 # branches on token presence. New test files are picked up automatically.
+# s3gateway_test.js also runs its index-page cases in fresh processes with
+# listing and index pages enabled before module import.
 #
 # Environment:
 #   DOCKER      docker CLI to use (default: docker)
@@ -77,6 +79,7 @@ unit_test_env=(
   -e "S3_REGION=test-1"
   -e "AWS_SIGS_VERSION=4"
   -e "APPEND_SLASH_FOR_POSSIBLE_DIRECTORY=true"
+  -e "PROVIDE_INDEX_PAGE=false"
 )
 
 # Additional arguments (extra -e flags) may follow the test file name.
@@ -101,6 +104,14 @@ for test_path in "${script_dir}"/unit/*_test.js; do
   run_unit_test "${test_file}"
   p "Running unit tests in ${test_file} with a session token"
   run_unit_test "${test_file}" -e "AWS_SESSION_TOKEN=unit_test"
+  # Index-page configuration is captured when s3gateway.js is imported.
+  # Use fresh processes rather than making production settings mutable.
+  if [ "${test_file}" = "s3gateway_test.js" ]; then
+    p "Running index-page unit tests without a session token"
+    run_unit_test "${test_file}" -e "PROVIDE_INDEX_PAGE=true" -e "ALLOW_DIRECTORY_LIST=true"
+    p "Running index-page unit tests with a session token"
+    run_unit_test "${test_file}" -e "PROVIDE_INDEX_PAGE=true" -e "ALLOW_DIRECTORY_LIST=true" -e "AWS_SESSION_TOKEN=unit_test"
+  fi
 done
 
 p "All unit tests complete"
