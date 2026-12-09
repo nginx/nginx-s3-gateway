@@ -52,6 +52,9 @@ and the AWS CLI).
   per run, e.g. `make test-run ALLOW_DIRECTORY_LIST=false`. It shares the
   compose project with `make test-integration`, so run one at a time.
 - `make test-matrix` — reproduce the CI matrix locally.
+- `make test-examples` — build and verify the example Dockerfiles under
+  `examples/` (`gzip-compression`, `brotli-compression`, `modsecurity`) for
+  `NGINX_TYPE` (`oss` default, or `plus`).
 - `make lint` — checkmake + shellcheck + rumdl (Markdown) + the
   `gateway_env_lib.sh` sync check and its self-test.
 - `make lint-md` / `make fmt-md` — report or auto-fix Markdown issues with

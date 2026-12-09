@@ -14,15 +14,17 @@ updates:
     schedule:
       interval: weekly
       day: monday
-      time: "00:00"
+      # Staggered after s3-gateway.yml's Monday 00:00 UTC scheduled publish.
+      time: "04:00"
     groups:
       examples-gateway-image:
         patterns:
           - nginx/nginx-s3-gateway
     ignore:
-      # The .plus examples build FROM nginx-s3-gateway:plus, which is built
-      # locally (see examples/*/Dockerfile.plus) and published nowhere.
+      # The .plus examples build FROM nginx-s3-gateway:plus (built locally) and
+      # private-registry.nginx.com (requires NGINX Plus subscription credentials).
       - dependency-name: nginx-s3-gateway
+      - dependency-name: private-registry.nginx.com/*
 
   - package-ecosystem: github-actions
     directory: /
