@@ -479,7 +479,7 @@ function s3uri(r, opts) {
 
     if (opts.preserveBasePath) {
         // Gateway-addressed URIs always come from index-page probing, where
-        // $forIndexPage is true (the js_var default; only @s3Directory sets
+        // $forIndexPage is true (the js_var default; listing fallback sets
         // it false and never routes back to @s3PreListing), so the
         // directory-listing query branch below cannot run here. The
         // preserveBasePath conjunct on that branch enforces this
@@ -722,11 +722,11 @@ function _encodePathBytes(pathBytes) {
 }
 
 /**
- * Checks if there is an index.html file in the directory.
- * Redirects appropriately. Before that, it checks if
- * directory listing is enforced or not.
+ * Checks for an index page before falling back to a directory listing.
+ * Called for directory requests when directory listing is enabled.
  *
- * @param {Object} r - The HTTP request object.
+ * @param r {NginxHTTPRequest} HTTP request object
+ * @returns {Promise<void>}
  */
 async function loadContent(r) {
     if (!PROVIDE_INDEX_PAGE) {
@@ -743,12 +743,41 @@ async function loadContent(r) {
     // second time on re-entry.
     const uri = s3uri(r, { preserveBasePath: true });
 
-    let reply = await ngx.fetch(
-        `http://127.0.0.1:80${uri}`
-    );
+    // HEAD, not GET: the probe only needs the status, and njs rejects a
+    // fetch whose Content-Length exceeds js_fetch_max_response_buffer_size
+    // (default 1m). With listing and index pages both enabled, this made
+    // larger indexes fail with a sanitized 404 (GH-649). The key includes the
+    // request method, so the probe's cache entry is separate from the one
+    // the GET delivering the page uses; forward Cache-Control so a client
+    // no-cache bypass (when PROXY_CACHE_BYPASS_NO_CACHE is enabled) refreshes
+    // the probe's HEAD entry too.
+    const fetchOptions = { method: 'HEAD' };
+    if ('headersIn' in r && r.headersIn && r.headersIn['Cache-Control']) {
+        fetchOptions.headers = {
+            'Cache-Control': r.headersIn['Cache-Control']
+        };
+    }
+
+    let reply;
+    try {
+        reply = await ngx.fetch(
+            `http://127.0.0.1:80${uri}`,
+            fetchOptions
+        );
+    } catch (e) {
+        if ('error' in r) {
+            r.error(`Index probe failed for ${uri}: ${e}`);
+        }
+        r.internalRedirect("@error500");
+        return;
+    }
 
     if (reply.status === 200) {
         utils.debug_log(r, `Found index file, redirecting to: ${uri}`);
+        // Metadata can be readable while the body is not (e.g. an archived
+        // S3 object). Only directory-selected indexes may fall back to a
+        // listing if the subsequent delivery fails; direct index URLs may not.
+        r.variables.index_from_directory = '1';
         r.internalRedirect(uri);
     } else if (reply.status === 404) {
         // As there was no index file found, just list the contents of the directory
@@ -756,6 +785,37 @@ async function loadContent(r) {
     } else {
         r.internalRedirect("@error500");
     }
+}
+
+/**
+ * Falls back to the original directory after an index delivery error.
+ * Direct index requests retain the usual sanitized 404 response.
+ *
+ * @see {@link https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html | HeadObject: archived object metadata remains available}
+ * @param r {NginxHTTPRequest} HTTP request object
+ */
+function indexError(r) {
+    if (!ALLOW_LISTING || !PROVIDE_INDEX_PAGE || !('variables' in r) ||
+        r.variables.index_from_directory !== '1') {
+        r.internalRedirect('@error404');
+        return;
+    }
+
+    r.variables.index_from_directory = '0';
+    r.variables.forIndexPage = 'false';
+    // The failed proxy already evaluated these js_set variables. Recompute
+    // them before the named redirect: its listing must use the original
+    // request path, not the cached index URI/signature. The new njs VM also
+    // has a new signing timestamp, so refresh the matching date header.
+    r.variables.s3uri = s3uri(r);
+    if (process.env['AWS_SIGS_VERSION'] === '2') {
+        r.variables.httpDate = s3date(r);
+    } else {
+        r.variables.awsDate = awssig4.awsHeaderDate(r);
+    }
+    r.variables.s3auth = s3auth(r);
+    r.variables.awsSessionToken = awscred.sessionToken(r);
+    r.internalRedirect('@s3Directory');
 }
 
 /**
@@ -921,6 +981,7 @@ export default {
     editHeaders,
     filterListResponse,
     loadContent,
+    indexError,
     // These functions do not need to be exposed, but they are exposed so that
     // unit tests can run against them.
     _s3DirQueryParams,
