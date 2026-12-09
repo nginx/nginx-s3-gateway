@@ -7,6 +7,13 @@ updates:
       interval: weekly
       day: monday
       time: "00:00"
+    ignore:
+      # Dockerfile.{latest-njs,unprivileged} build FROM the locally tagged
+      # nginx-s3-gateway image, and Dockerfile.plus pulls nginx-plus/{base,modules}
+      # from private-registry.nginx.com (requires NGINX Plus credentials;
+      # Dependabot strips the registry hostname from dependency-name).
+      - dependency-name: nginx-s3-gateway
+      - dependency-name: nginx-plus/*
 
   - package-ecosystem: docker
     directories:
@@ -22,9 +29,10 @@ updates:
           - nginx/nginx-s3-gateway
     ignore:
       # The .plus examples build FROM nginx-s3-gateway:plus (built locally) and
-      # private-registry.nginx.com (requires NGINX Plus subscription credentials).
+      # private-registry.nginx.com/nginx-plus/modules (Dependabot strips the
+      # registry hostname from dependency-name).
       - dependency-name: nginx-s3-gateway
-      - dependency-name: private-registry.nginx.com/*
+      - dependency-name: nginx-plus/*
 
   - package-ecosystem: github-actions
     directory: /
