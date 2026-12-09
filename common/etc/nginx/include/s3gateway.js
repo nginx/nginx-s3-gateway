@@ -744,7 +744,8 @@ async function loadContent(r) {
     const uri = s3uri(r, { preserveBasePath: true });
 
     let reply = await ngx.fetch(
-        `http://127.0.0.1:80${uri}`
+        `http://127.0.0.1:80${uri}`,
+        { method: 'HEAD' }
     );
 
     if (reply.status === 200) {
