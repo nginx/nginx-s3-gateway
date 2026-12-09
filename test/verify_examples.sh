@@ -164,8 +164,12 @@ for example in "${examples[@]}"; do
     && nginx -T 2>&1
   ")" || fail "verification or nginx -T failed in ${image_tag}:" "${verify_output}"
 
+  # Use a here-string rather than piping `echo "${verify_output}"` into
+  # `grep -qF`: `nginx -T` dumps all included files, so when `grep -qF` matches
+  # early and closes the pipe while `echo` still has >64 KB buffered, `echo`
+  # exits 141 (SIGPIPE) and fails the check under `set -o pipefail`.
   for directive in "${expected_directives[@]}"; do
-    if ! echo "${verify_output}" | grep -qF "${directive}"; then
+    if ! grep -qF "${directive}" <<< "${verify_output}"; then
       fail "expected directive '${directive}' not found in nginx -T output for ${image_tag}"
     fi
   done

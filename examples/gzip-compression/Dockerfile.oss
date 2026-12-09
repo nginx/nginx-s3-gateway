@@ -1,3 +1,3 @@
-FROM nginx/nginx-s3-gateway:latest@sha256:49db8409b7d4356fad541a9fbd21ebf27139ef10fa382bd774837ed8a67617c7
+FROM nginx/nginx-s3-gateway:latest@sha256:2f0103e4467b30eeac0b583799314a64db6d52b2f00f803823b392f30007f942
 
 COPY etc/nginx/conf.d /etc/nginx/conf.d
