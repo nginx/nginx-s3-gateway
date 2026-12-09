@@ -245,6 +245,7 @@ trap 'finish $?' EXIT
 trap 'finish 0' INT
 
 write_special_character_fixture
+write_large_index_fixture
 
 p "Starting Docker Compose Environment"
 compose up -d

@@ -230,6 +230,29 @@ write_special_character_fixture() {
   fi
 }
 
+write_large_index_fixture() {
+  # GH-649: an index page larger than njs's js_fetch_max_response_buffer_size
+  # (default 1m). The index probe in s3gateway.js loadContent must not buffer
+  # the body, or the directory request fails (historically a sanitized 404).
+  # The file is generated so a 2 MiB blob stays out of git, and is twice the default
+  # limit so the test does not depend on the exact boundary. It lives under
+  # statichost/ because the PREFIX_LEADING_DIRECTORY_PATH=/statichost legs
+  # of test_api.sh assert it too and can reach only keys under that prefix.
+  local fixture_dir="${stack_data_dir}/${s3_origin_bucket}/statichost/gh649-large-index"
+  local fixture_bytes=2097152
+  echo "Writing 2 MiB index page: ${fixture_dir}/index.html"
+  mkdir -p "${fixture_dir}"
+  # Discarding dd's transfer statistics also discards its error text, so a
+  # failed write is reported here rather than left to a silent errexit abort.
+  # The size is checked as well: a page at or under the fetch limit would let
+  # the GH-649 assertions pass against a probe that buffers the body again.
+  if ! dd if=/dev/zero bs=1024 count=2048 2> /dev/null | tr '\0' 'x' > "${fixture_dir}/index.html" || \
+     [ "$(wc -c < "${fixture_dir}/index.html")" -ne "${fixture_bytes}" ]; then
+    e "failed to write the ${fixture_bytes}-byte GH-649 index fixture: ${fixture_dir}/index.html"
+    exit "${stack_test_fail_exit_code}"
+  fi
+}
+
 # Waits for the origin at the given endpoint, then (re)creates the bucket and
 # uploads the fixtures. The endpoint is an argument because the suite re-points
 # it between its HTTP and HTTPS phases.

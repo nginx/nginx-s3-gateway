@@ -9,6 +9,47 @@ against them before calling anything a new defect. Probe conventions are the sam
 Each set names its fix commit; `git log <commit> -1` shows the full
 context if a probe's intent is unclear.
 
+## #649 — index pages larger than the njs fetch buffer
+
+Fix: PR #650 (`fix: use HEAD when probing index.html in loadContent`);
+`git log --grep='HEAD when probing index.html'` finds the original commit
+when its subject is preserved. With listing and index pages both on,
+`loadContent` probed for a directory's `index.html` with a loopback GET,
+and njs rejects a fetch whose body exceeds
+`js_fetch_max_response_buffer_size` (default 1m): the rejection
+surfaced as a sanitized 404 for the whole directory. The probe is now
+a HEAD. The fixture is generated, not checked in — the 2 MiB
+`statichost/gh649-large-index/index.html` that
+`write_large_index_fixture` in `test/integration/compose_stack_lib.sh`
+writes.
+
+With `ALLOW_DIRECTORY_LIST=true PROVIDE_INDEX_PAGE=true` — both are
+required: the probe only runs behind `@s3PreListing`, so with listing
+off the gateway appends `index.html` without probing and a 200 proves
+nothing:
+
+1. `GET BASE/statichost/gh649-large-index/` → 200, body byte-identical
+   to the generated fixture (2097152 bytes).
+2. `HEAD BASE/statichost/gh649-large-index/` → 200 (a client HEAD runs
+   the same probe).
+3. Gateway logs contain zero `http content length is too large`
+   occurrences (the pre-fix rejection, logged as a `js unhandled
+   rejection`).
+4. `GET BASE/statichost/noindexdir/` → 200 listing containing
+   `noindex.html` (a probe miss still falls back to the listing).
+
+With `PREFIX_LEADING_DIRECTORY_PATH=/statichost ALLOW_DIRECTORY_LIST=true
+PROVIDE_INDEX_PAGE=true`:
+
+5. `GET BASE/gh649-large-index/` → 200 with the same body (the probe
+   re-enters through the STRIP/PREFIX map on loopback).
+
+Index-delivery fallback and independent probe caching are covered by
+`test/integration/test_index_fallback.sh`: a cached HEAD success followed
+by a failed index GET must return the original directory listing. A direct
+index URL still returns a sanitized 404. A directory `no-cache` request
+refreshes a cached HEAD miss only when `PROXY_CACHE_BYPASS_NO_CACHE=true`.
+
 ## #592 — SigV2 refuses instance credential providers at startup
 
 Fix commit: the commit that added this entry. With `AWS_SIGS_VERSION=2`
@@ -171,7 +212,9 @@ With `PREFIX_LEADING_DIRECTORY_PATH=/b ALLOW_DIRECTORY_LIST=true`:
 With `PREFIX_LEADING_DIRECTORY_PATH=/b/` (trailing slash): probes 1–3
 behave identically (#576).
 
-With `PREFIX_LEADING_DIRECTORY_PATH=/statichost PROVIDE_INDEX_PAGE=true`:
+With `PREFIX_LEADING_DIRECTORY_PATH=/statichost ALLOW_DIRECTORY_LIST=true
+PROVIDE_INDEX_PAGE=true` (listing on — the loopback probe only runs
+behind `@s3PreListing`):
 
 4. `GET BASE/` → 200, body of `statichost/index.html` (no
    double-application by the loopback probe) (#480).
