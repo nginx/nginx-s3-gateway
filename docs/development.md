@@ -155,6 +155,8 @@ Other useful targets:
   one at a time.
 - `make test-latest-njs` / `make test-unprivileged` — build and test the
   image variants.
+- `make test-examples` — build and verify the example Dockerfiles under
+  `examples/` for `NGINX_TYPE` (`oss` default, or `plus`).
 - `make test-matrix` — reproduce the CI matrix locally.
 - `make test S3_STYLE=path` (or `virtual` / `virtual-v2`) — reproduce a single
   CI matrix leg; plain `make test` covers only the default `virtual-v2` style.

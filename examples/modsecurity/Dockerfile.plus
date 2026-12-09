@@ -1,20 +1,56 @@
 # The :plus tag is produced by `make build NGINX_TYPE=plus` (see docs/getting_started.md)
 FROM nginx-s3-gateway:plus
 
-ENV OWASP_RULESET_VERSION "v3.3.0"
-ENV OWASP_RULESET_CHECKSUM "1f4002b5cf941a9172b6250cea7e3465a85ef6ee"
+ENV MODSECURITY_VERSION="v1.0.4"
+ENV MODSECURITY_CHECKSUM="bb596d146ad0650014168dda9dc8d07c50a070010044c95ed0d167a9a78e63a1"
+ENV OWASP_RULESET_VERSION="v3.3.0"
+ENV OWASP_RULESET_CHECKSUM="edd6e916aa369890ce689e08cb718afcc66bb95d51a4bea9d3981693d8f0cd98"
 
-# Install modsecurity from the NGINX Plus repository and download OWASP ruleset
-RUN set -eux \
+# Build modsecurity module from source against the NGINX version embedded in
+# NGINX Plus (F5 discontinued the prebuilt nginx-plus-module-modsecurity
+# package) and download the OWASP Core Rule Set.
+RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
+    NGINX_VERSION="$(nginx -V 2>&1 | grep 'nginx version' | awk -F'[/ ]' '{print $4}')"; \
+    test -n "${NGINX_VERSION}"; \
+    export NGINX_VERSION; \
     apt-get -qq update; \
-    apt-get -qq install --no-install-recommends --no-install-suggests -y curl libdigest-sha-perl nginx-plus-module-modsecurity; \
-    curl -o /tmp/coreruleset.tar.gz --retry 6 -Ls "https://github.com/coreruleset/coreruleset/archive/${OWASP_RULESET_VERSION}.tar.gz"; \
-    echo "${OWASP_RULESET_CHECKSUM}  /tmp/coreruleset.tar.gz" | shasum -c; \
+    apt-get -qq install --no-install-recommends --no-install-suggests -y \
+        build-essential ca-certificates libpcre2-dev git libmodsecurity3 libmodsecurity-dev; \
+    curl --fail -o /tmp/nginx.tar.gz --retry 6 -Ls "https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz"; \
+    mkdir /tmp/nginx /tmp/modsecurity; \
+    tar -C /tmp/nginx --strip-components 1 -xzf /tmp/nginx.tar.gz; \
+    curl --fail -o /tmp/modsecurity.tar.gz --retry 6 -Ls "https://github.com/owasp-modsecurity/ModSecurity-nginx/archive/refs/tags/${MODSECURITY_VERSION}.tar.gz"; \
+    echo "${MODSECURITY_CHECKSUM}  /tmp/modsecurity.tar.gz" | sha256sum -c; \
+    tar -C "/tmp/modsecurity" --strip-components 1 -xzf /tmp/modsecurity.tar.gz; \
+    cd /tmp/nginx; \
+    ./configure --add-dynamic-module=/tmp/modsecurity \
+                --without-http_gzip_module \
+                --prefix=/etc/nginx \
+                --sbin-path=/usr/sbin/nginx \
+                --modules-path=/usr/lib/nginx/modules \
+                --conf-path=/etc/nginx/nginx.conf \
+                --error-log-path=/var/log/nginx/error.log \
+                --http-log-path=/var/log/nginx/access.log \
+                --pid-path=/var/run/nginx.pid \
+                --lock-path=/var/run/nginx.lock \
+                --http-client-body-temp-path=/var/cache/nginx/client_temp \
+                --http-proxy-temp-path=/var/cache/nginx/proxy_temp \
+                --http-fastcgi-temp-path=/var/cache/nginx/fastcgi_temp \
+                --http-uwsgi-temp-path=/var/cache/nginx/uwsgi_temp \
+                --http-scgi-temp-path=/var/cache/nginx/scgi_temp \
+                --user=nginx --group=nginx --with-compat --with-file-aio \
+                --with-threads \
+                --with-cc-opt="-g -O2 -fdebug-prefix-map=/data/builder/debuild/nginx-${NGINX_VERSION}/debian/debuild-base/nginx-${NGINX_VERSION}=. -fstack-protector-strong -Wformat -Werror=format-security -Wp,-D_FORTIFY_SOURCE=2 -fPIC" \
+                --with-ld-opt='-Wl,-z,relro -Wl,-z,now -Wl,--as-needed -pie'; \
+    make -j "$(nproc)" modules; \
+    cp /tmp/nginx/objs/ngx_http_modsecurity_module.so /usr/lib/nginx/modules; \
+    curl --fail -o /tmp/coreruleset.tar.gz --retry 6 -Ls "https://github.com/coreruleset/coreruleset/archive/refs/tags/${OWASP_RULESET_VERSION}.tar.gz"; \
+    echo "${OWASP_RULESET_CHECKSUM}  /tmp/coreruleset.tar.gz" | sha256sum -c; \
     mkdir -p /usr/local/nginx/conf/owasp-modsecurity-crs; \
     tar -C /usr/local/nginx/conf/owasp-modsecurity-crs --strip-components 1 -xzf /tmp/coreruleset.tar.gz; \
-    apt-get -qq purge curl libdigest-sha-perl; \
-    rm -rf /var/lib/apt/lists/*
+    apt-get purge -y --auto-remove build-essential libpcre2-dev git libmodsecurity-dev; \
+    rm -rf /var/lib/apt/lists/* /var/tmp/* /tmp/*
 
 # Update configuration to load module
 RUN sed -i '1s#^#load_module modules/ngx_http_modsecurity_module.so;\n#' /etc/nginx/nginx.conf

@@ -1,11 +1,15 @@
+# Pull from NGINX image that provides the Brotli module and supporting libraries
+FROM private-registry.nginx.com/nginx-plus/modules:r37.2-brotli-debian@sha256:b994265d8707bc2fcd9c55ed8718029da2fda2146ebe89ec66d45ca992f0f39f AS brotli
+
 # The :plus tag is produced by `make build NGINX_TYPE=plus` (see docs/getting_started.md)
 FROM nginx-s3-gateway:plus
 
-# Install Brolti from the NGINX Plus repository
-RUN set -eux \
+COPY --from=brotli / /
+
+RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get -qq update; \
-    apt-get -qq install --no-install-recommends --no-install-suggests -y nginx-plus-module-brotli; \
+    apt-get -qq install --no-install-recommends --no-install-suggests -y libbrotli1; \
     rm -rf /var/lib/apt/lists/*
 
 # Update configuration to load module

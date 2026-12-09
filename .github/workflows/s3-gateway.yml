@@ -21,20 +21,26 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Job graph. Every test job builds the image it tests, so the three test
+# Job graph. Every test job builds the image it tests, so the four test
 # tracks are fully independent and run concurrently:
 #
 #   ┌──────┐
 #   │ Lint │
 #   └──────┘
 #   ┌────────────────────────────────────────┐
-#   │ Test OSS  (virtual, virtual-v2, path)  ├──┐
+#   │ Publish check (main only)              ├──┐
 #   └────────────────────────────────────────┘  │
-#   ┌────────────────────────────────────────┐  │  ┌──────────────────────────┐
-#   │ Test OSS + latest njs                  ├──┼─►│ Tag and push (main only) │
-#   └────────────────────────────────────────┘  │  └──────────────────────────┘
+#   ┌────────────────────────────────────────┐  │
+#   │ Test OSS  (virtual, virtual-v2, path)  ├──┤
+#   └────────────────────────────────────────┘  │  ┌──────────────────────────┐
+#   ┌────────────────────────────────────────┐  ├─►│ Tag and push (main only) │
+#   │ Test OSS + latest njs                  ├──┤  └──────────────────────────┘
+#   └────────────────────────────────────────┘  │
 #   ┌────────────────────────────────────────┐  │
 #   │ Test OSS unprivileged                  ├──┘
+#   └────────────────────────────────────────┘
+#   ┌────────────────────────────────────────┐
+#   │ Test OSS examples                      │
 #   └────────────────────────────────────────┘
 #
 # This replaces a previous six-job pipeline that built the OSS base once,
@@ -133,6 +139,21 @@ jobs:
       - name: Build and test - unprivileged
         run: make test-unprivileged NGINX_TYPE=oss S3_STYLE=virtual-v2
 
+  # Builds and verifies examples/*/Dockerfile.oss against the published
+  # gateway digest they pin (not the in-tree gateway changes of a PR). Kept
+  # out of publish-base.needs so third-party GitHub archive availability
+  # cannot block publishing a base gateway image update.
+  test-examples:
+    name: Test NGINX OSS example images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the codebase
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build and verify example images
+        run: make test-examples NGINX_TYPE=oss
+
 
 # Publishing (main only). Multi-architecture images go to both Docker Hub and
 # the GitHub Container Registry.
@@ -167,12 +188,36 @@ jobs:
 # image to be built twice - once into the local registry for downstream
 # builds, once for the real tags. Staging on ghcr costs one push instead.
 
+  publish-check:
+    name: Check if OSS images need publishing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    if: github.ref == 'refs/heads/main'
+    outputs:
+      should_publish: ${{ steps.check.outputs.should_publish }}
+    steps:
+      - name: Check out the codebase
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Determine whether OSS images changed since last publish
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_SHA: ${{ github.sha }}
+          GHCR_REPO: ghcr.io/${{ github.repository }}/nginx-oss-s3-gateway
+          DOCKERHUB_REPO: nginx/nginx-s3-gateway
+        run: |
+          should_publish="$(./test/should_publish_oss_images.sh "${EVENT_NAME}" "${TARGET_SHA}" "${GHCR_REPO}" "${DOCKERHUB_REPO}")"
+          echo "should_publish=${should_publish}" >> "$GITHUB_OUTPUT"
+
   publish-base:
     name: Publish NGINX OSS base image
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    needs: [test-oss, test-latest-njs, test-unprivileged]
-    if: github.ref == 'refs/heads/main'
+    needs: [publish-check, test-oss, test-latest-njs, test-unprivileged]
+    if: github.ref == 'refs/heads/main' && needs.publish-check.outputs.should_publish == 'true'
     permissions:
       id-token: write
       contents: read
@@ -221,6 +266,8 @@ jobs:
           push: true
           platforms: linux/amd64,linux/arm64
           provenance: false
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
           tags: |
             ghcr.io/${{ github.repository }}/nginx-oss-s3-gateway:latest-${{ steps.date.outputs.date }}
             ghcr.io/${{ github.repository }}/nginx-oss-s3-gateway:latest
@@ -289,6 +336,8 @@ jobs:
           push: true
           platforms: linux/amd64,linux/arm64
           provenance: false
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
           tags: |
             ghcr.io/${{ github.repository }}/nginx-oss-s3-gateway:unprivileged-oss-${{ needs.publish-base.outputs.date }}
             ghcr.io/${{ github.repository }}/nginx-oss-s3-gateway:unprivileged-oss
@@ -356,6 +405,8 @@ jobs:
             nginx-s3-gateway=docker-image://ghcr.io/${{ github.repository }}/nginx-oss-s3-gateway@${{ needs.publish-base.outputs.digest }}
           platforms: ${{ matrix.platform }}
           provenance: false
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
           outputs: type=image,name=ghcr.io/${{ github.repository }}/nginx-oss-s3-gateway,push-by-digest=true,name-canonical=true,push=true
 
       # Verified here, on the native runner, before the manifest job turns the

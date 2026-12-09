@@ -1,15 +1,17 @@
-FROM nginx/nginx-s3-gateway@sha256:166f1ad89dc7ee28d3846f74c6ce4916390603c9ce5a8f778ca68758cc17344d
-ENV BROTLI_VERSION "v1.0.0rc"
+FROM nginx/nginx-s3-gateway:latest@sha256:49db8409b7d4356fad541a9fbd21ebf27139ef10fa382bd774837ed8a67617c7
+ENV BROTLI_VERSION="v1.0.0rc"
+ENV BROTLI_CHECKSUM="c85cdcfd76703c95aa4204ee4c2e619aa5b075cac18f428202f65552104add3b"
 
 # Build Brotli module from source because there is no repository package
-RUN set -eux \
+RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update -qq; \
     apt-get install -y -qq build-essential libpcre2-dev git libbrotli1 libbrotli-dev; \
-    curl -o /tmp/nginx.tar.gz --retry 6 -Ls "http://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz"; \
+    curl --fail -o /tmp/nginx.tar.gz --retry 6 -Ls "https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz"; \
     mkdir /tmp/nginx /tmp/brotli; \
     tar -C /tmp/nginx --strip-components 1 -xzf /tmp/nginx.tar.gz; \
-    curl -o /tmp/brotli.tar.gz --retry 6 -Ls "https://github.com/google/ngx_brotli/archive/${BROTLI_VERSION}.tar.gz"; \
+    curl --fail -o /tmp/brotli.tar.gz --retry 6 -Ls "https://github.com/google/ngx_brotli/archive/refs/tags/${BROTLI_VERSION}.tar.gz"; \
+    echo "${BROTLI_CHECKSUM}  /tmp/brotli.tar.gz" | sha256sum -c; \
     tar -C "/tmp/brotli" --strip-components 1 -xzf /tmp/brotli.tar.gz; \
     cd /tmp/nginx; \
 ./configure --add-dynamic-module=/tmp/brotli \
@@ -29,7 +31,6 @@ RUN set -eux \
                 --http-scgi-temp-path=/var/cache/nginx/scgi_temp \
                 --user=nginx --group=nginx --with-compat --with-file-aio \
                 --with-threads \
-                --with-compat \
                 --with-cc-opt="-g -O2 -fdebug-prefix-map=/data/builder/debuild/nginx-${NGINX_VERSION}/debian/debuild-base/nginx-${NGINX_VERSION}=. -fstack-protector-strong -Wformat -Werror=format-security -Wp,-D_FORTIFY_SOURCE=2 -fPIC" \
                 --with-ld-opt='-Wl,-z,relro -Wl,-z,now -Wl,--as-needed -pie'; \
     make -j $(nproc) modules; \

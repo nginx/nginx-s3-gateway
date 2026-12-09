@@ -54,7 +54,13 @@ COMPOSE_FILE      := $(BASE_DIR)test/docker-compose.yaml
 DYNAMIC_CREDENTIALS_COMPOSE_FILE := $(BASE_DIR)test/docker-compose.dynamic-credentials.yaml
 PLUS_CRT          := $(BASE_DIR)plus/etc/ssl/nginx/nginx-repo.crt
 PLUS_KEY          := $(BASE_DIR)plus/etc/ssl/nginx/nginx-repo.key
-DOCKERFILES       := Dockerfile.oss Dockerfile.plus Dockerfile.latest-njs Dockerfile.unprivileged
+DOCKERFILES       := Dockerfile.oss Dockerfile.plus Dockerfile.latest-njs Dockerfile.unprivileged \
+                     examples/brotli-compression/Dockerfile.oss \
+                     examples/brotli-compression/Dockerfile.plus \
+                     examples/gzip-compression/Dockerfile.oss \
+                     examples/gzip-compression/Dockerfile.plus \
+                     examples/modsecurity/Dockerfile.oss \
+                     examples/modsecurity/Dockerfile.plus
 # Wildcards (not `git ls-files`) so new entrypoint/test-runner/integration
 # scripts are linted automatically while lint still works without git or a .git directory
 # (release tarballs, docker contexts). Anchored to BASE_DIR and converted back
@@ -73,7 +79,7 @@ SHELL_SCRIPTS     := test.sh \
 SHELLCHECK_EXCLUDES := SC2027,SC2034,SC2068,SC2140
 
 # Single line on purpose: checkmake's parser does not follow continuations
-.PHONY: help check-tools check-nginx-type check-s3-style check-plus-creds build build-oss build-plus build-latest-njs build-unprivileged test test-unit test-integration test-run test-latest-njs test-unprivileged test-matrix test-matrix-plus retest retest-latest-njs retest-unprivileged verify-image lint makefile-check shellcheck envlib-sync-check envlib-sync-selftest lint-md fmt-md hadolint docs docs-open jsdoc clean clean-images all ci
+.PHONY: help check-tools check-nginx-type check-s3-style check-plus-creds build build-oss build-plus build-latest-njs build-unprivileged test test-unit test-integration test-run test-latest-njs test-unprivileged test-matrix test-matrix-plus retest retest-latest-njs retest-unprivileged verify-image test-examples lint makefile-check shellcheck envlib-sync-check envlib-sync-selftest publish-check-selftest lint-md fmt-md hadolint docs docs-open jsdoc clean clean-images all ci
 
 ##@ Help
 
@@ -296,9 +302,12 @@ verify-image: check-nginx-type ## Verify VERIFY_IMAGE ships the pinned NGINX_TYP
 	DOCKER="$(DOCKER)" "$(BASE_DIR)test/verify_image.sh" \
 		"$(VERIFY_IMAGE)" "$(NGINX_TYPE)" "$(BASE_DIR)Dockerfile.$(NGINX_TYPE)" "$(VERIFY_PLATFORM)"
 
+test-examples: check-nginx-type ## Build and verify the example Dockerfiles (gzip, brotli, modsecurity) for NGINX_TYPE
+	DOCKER="$(DOCKER)" "$(BASE_DIR)test/verify_examples.sh" "$(NGINX_TYPE)"
+
 ##@ Lint
 
-lint: makefile-check shellcheck envlib-sync-check envlib-sync-selftest lint-md ## Run all linters (checkmake + shellcheck + rumdl + helper sync)
+lint: makefile-check shellcheck envlib-sync-check envlib-sync-selftest publish-check-selftest lint-md ## Run all linters (checkmake + shellcheck + rumdl + helper sync)
 	@echo "All lints passed"
 
 makefile-check: ## Lint this Makefile with checkmake
@@ -323,6 +332,9 @@ envlib-sync-check: ## Verify the installer's synced copy of gateway_env_lib.sh m
 
 envlib-sync-selftest: ## Verify envlib-sync-check itself catches drift and missing markers
 	@bash "$(BASE_DIR)test/envlib_sync_check_test.sh"
+
+publish-check-selftest: ## Verify should_publish_oss_images.sh path filter and registry label guards
+	@bash "$(BASE_DIR)test/should_publish_oss_images_test.sh"
 
 shellcheck: ## Lint shell scripts (pre-existing findings excluded, see SHELLCHECK_EXCLUDES)
 	cd "$(BASE_DIR)" && shellcheck --severity=warning \
@@ -393,11 +405,17 @@ clean-images: ## Remove all locally built gateway image tags
 	@for tag in latest oss plus latest-njs-oss latest-njs-plus unprivileged-oss unprivileged-plus; do \
 		$(DOCKER) rmi "$(IMAGE_NAME):$$tag" 2> /dev/null || true; \
 	done
+	@for example in gzip-compression brotli-compression modsecurity; do \
+		for flavor in oss plus; do \
+			$(DOCKER) rmi "$(IMAGE_NAME)-example-$$example:$$flavor" 2> /dev/null || true; \
+		done; \
+	done
 
 ##@ Combined
 
 all: lint test docs ## Lint, build, test, and generate docs
 
-ci: ## Full local CI parity: lint then the complete test matrix (oss default)
+ci: ## Full local CI parity: lint, gateway test matrix, and example verification
 	$(MAKE) lint
 	$(MAKE) test-matrix
+	$(MAKE) test-examples NGINX_TYPE=$(NGINX_TYPE)
