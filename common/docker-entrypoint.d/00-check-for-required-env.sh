@@ -171,6 +171,22 @@ if [[ -v S3_SESSION_TOKEN ]]; then
   failed=1
 fi
 
+# The other deprecated and invalid credential names fail the same way, for
+# the same reason: inside the ladder below they were skipped whenever a
+# container credentials branch matched first.
+if [[ -v S3_ACCESS_KEY_ID ]]; then
+  echo "Deprecated the S3_ACCESS_KEY_ID! Use the environment variable of AWS_ACCESS_KEY_ID instead"
+  failed=1
+fi
+if [[ -v S3_SECRET_KEY ]]; then
+  echo "Deprecated the S3_SECRET_KEY! Use the environment variable of AWS_SECRET_ACCESS_KEY instead"
+  failed=1
+fi
+if [[ -v AWS_SECRET_KEY ]]; then
+  echo "AWS_SECRET_KEY is not a valid setting! Use the environment variable of AWS_SECRET_ACCESS_KEY instead"
+  failed=1
+fi
+
 # Require some form of authentication to be configured.
 
 # Fully configured STS AssumeRole mode (GH-122). This announcement-only
@@ -205,6 +221,21 @@ elif [ "${assume_role_selected}" = 1 ] && [[ ! -v AWS_CONTAINER_AUTHORIZATION_TO
   requireStaticCredential "AWS_ACCESS_KEY_ID"
   requireStaticCredential "AWS_SECRET_ACCESS_KEY"
 
+# e) Using container credentials from a full URI (EKS Pod Identity sets one
+#    alongside its token file). njs uses it whenever static credentials and a
+#    web identity token file are absent, so it must be announced before the
+#    session-token and IMDS branches: on an EC2 host they would otherwise
+#    name a provider the gateway does not use.
+#    See https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html
+elif [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] \
+  && [ "${static_credentials_configured}" = 0 ] \
+  && [[ ! -v AWS_WEB_IDENTITY_TOKEN_FILE ]]; then
+  if [[ -v AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ]]; then
+    echo "Running inside EKS with EKS pod identity"
+  else
+    echo "Using container credentials from AWS_CONTAINER_CREDENTIALS_FULL_URI"
+  fi
+
 elif [[ -v AWS_SESSION_TOKEN ]] || [[ -v AWS_SESSION_TOKEN_FILE ]]; then
   echo "S3 Session token specified - not using IMDS for credentials"
 
@@ -229,23 +260,6 @@ elif [[ -v AWS_WEB_IDENTITY_TOKEN_FILE ]]; then
 #    Example: We are running inside an EKS cluster with a pod identity configured.
 elif [[ -v AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ]]; then
   echo "Running inside EKS with EKS pod identity"
-
-# e) Using container credentials from a full URI, without a pod identity token file.
-#    See https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html
-elif [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ]; then
-  echo "Using container credentials from AWS_CONTAINER_CREDENTIALS_FULL_URI"
-
-elif [[ -v S3_ACCESS_KEY_ID ]]; then
-  echo "Deprecated the S3_ACCESS_KEY_ID! Use the environment variable of AWS_ACCESS_KEY_ID instead"
-  failed=1
-
-elif [[ -v S3_SECRET_KEY ]]; then
-  echo "Deprecated the S3_SECRET_KEY! Use the environment variable of AWS_SECRET_ACCESS_KEY instead"
-  failed=1
-
-elif [[ -v AWS_SECRET_KEY ]]; then
-  echo "AWS_SECRET_KEY is not a valid setting! Use the environment variable of AWS_SECRET_ACCESS_KEY instead"
-  failed=1
 
 
 # If none of the options above is used, require static credentials.
@@ -442,12 +456,14 @@ esac
 # end: NGINX ends the host only at ':', '/' or '?', so a looser pattern would
 # let 'http://127.0.0.1#.example.com/' pass as 127.0.0.1 while NGINX looks
 # up '127.0.0.1#.example.com' in DNS. https is then allowed to any host, and
-# plain http only to 127.0.0.0/8, [::1], 169.254.170.2, 169.254.170.23 or
-# [fd00:ec2::23] - the addresses the AWS SDKs allow. Host names, localhost
-# included, are refused over http because NGINX resolves them through DNS,
-# not /etc/hosts. CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true lifts the host
-# check (not the URI pattern) for local AWS emulators. Failing here gives a
-# clear startup error instead of a 500 on every request.
+# plain http only to localhost, 127.0.0.0/8, [::1], 169.254.170.2,
+# 169.254.170.23 or [fd00:ec2::23] - the hosts botocore and the JavaScript
+# SDK allow. njs fetches localhost from 127.0.0.1, because NGINX would look
+# the name up in DNS rather than /etc/hosts; other host names are refused
+# over http for that reason. A port must be 1-65535.
+# CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true lifts the host check (not the URI
+# checks) for local AWS emulators. Failing here gives a clear startup error
+# instead of a 500 on every request.
 # See https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html
 if [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] \
   && [ "${static_credentials_configured}" = 0 ] \
@@ -455,8 +471,10 @@ if [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] \
   && [[ ! -v AWS_WEB_IDENTITY_TOKEN_FILE ]]; then
   full_uri_re='^([Hh][Tt][Tt][Pp][Ss]?)://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?([/?].*)?$'
   if [[ "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" =~ [[:space:][:cntrl:]] ]] \
-    || [[ ! "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" =~ ${full_uri_re} ]]; then
-    >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL whose host is a DNS name or an IP address"
+    || [[ ! "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" =~ ${full_uri_re} ]] \
+    || { [ -n "${BASH_REMATCH[3]}" ] \
+         && { [ "$((10#${BASH_REMATCH[3]#:}))" -lt 1 ] || [ "$((10#${BASH_REMATCH[3]#:}))" -gt 65535 ]; }; }; then
+    >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL whose host is a DNS name or an IP address, with a port from 1 to 65535"
     failed=1
   else
     full_uri_scheme="${BASH_REMATCH[1],,}"
@@ -470,10 +488,10 @@ if [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] \
         echo "WARNING: CONTAINER_CREDENTIALS_ALLOW_ANY_HOST is true - fetching container credentials from ${full_uri_host} over plain http. Use this only with a local AWS emulator."
       else
         case "${full_uri_host}" in
-          ::1 | 169.254.170.2 | 169.254.170.23 | fd00:ec2::23) ;;
+          localhost | ::1 | 169.254.170.2 | 169.254.170.23 | fd00:ec2::23) ;;
           *)
             if [[ ! "${full_uri_host}" =~ ${ipv4_loopback_re} ]]; then
-              >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI host ${full_uri_host} is not allowed over http: use https, a 127.0.0.0/8 or [::1] loopback address, 169.254.170.2, 169.254.170.23 or [fd00:ec2::23], or set CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true for a local emulator"
+              >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI host ${full_uri_host} is not allowed over http: use https, localhost, a 127.0.0.0/8 or [::1] loopback address, 169.254.170.2, 169.254.170.23 or [fd00:ec2::23], or set CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true for a local emulator"
               failed=1
             fi
             ;;

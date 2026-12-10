@@ -57,14 +57,20 @@ else
 fi
 
 # CONTAINER_CREDENTIALS_ALLOW_ANY_HOST turns off the plain-http host check on
-# AWS_CONTAINER_CREDENTIALS_FULL_URI, so report it where operators look. The
-# spellings match gateway_env_lib.sh#parseBoolean, which this POSIX script
-# does not source.
+# AWS_CONTAINER_CREDENTIALS_FULL_URI, so report it where operators look - as
+# in effect only when a plain-http full URI is configured, since it changes
+# nothing otherwise. The spellings match gateway_env_lib.sh#parseBoolean,
+# which this POSIX script does not source.
+container_credentials_any_host="disabled"
 case "${CONTAINER_CREDENTIALS_ALLOW_ANY_HOST:-}" in
   [Tt][Rr][Uu][Ee] | [Yy][Ee][Ss] | 1)
-    container_credentials_any_host="enabled (plain-http credential fetches to any host)" ;;
-  *)
-    container_credentials_any_host="disabled" ;;
+    case "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" in
+      [Hh][Tt][Tt][Pp]://*)
+        container_credentials_any_host="enabled (plain-http credential fetches to any host)" ;;
+      *)
+        container_credentials_any_host="set, not in effect (no plain-http AWS_CONTAINER_CREDENTIALS_FULL_URI)" ;;
+    esac
+    ;;
 esac
 
 # S3_UPSTREAM and S3_HOST_HEADER are computed per S3_STYLE by

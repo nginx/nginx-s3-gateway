@@ -49,6 +49,8 @@ for uri in \
     "http://127.0.0.1:8080/creds" \
     "http://[::1]:8080/creds" \
     "HTTP://[FD00:EC2::23]/v1/credentials" \
+    "http://localhost:2016/2016-11-01/credentialprovider/" \
+    "http://127.0.0.1:65535/creds" \
     "https://creds.example.com/v1/credentials"; do
   assertValidationAnnounces "a full URI of ${uri}" "${full_uri_announcement}" \
     -e AWS_SIGS_VERSION=4 \
@@ -59,7 +61,7 @@ done
 for uri in \
     "${emulator_uri}" \
     "http://creds.internal/v1/credentials" \
-    "http://localhost:8080/creds" \
+    "http://localhost.example.com/creds" \
     "http://127.0.0.999/creds"; do
   assertValidationRejects "a plain-http full URI of ${uri}" "${host_error}" \
     -e AWS_SIGS_VERSION=4 \
@@ -73,7 +75,10 @@ for uri in \
     "ftp://127.0.0.1/creds" \
     "http://127.0.0.1#.example.com/creds" \
     "http://169.254.170.2#.example.com:80/creds" \
-    "http://169.254.170.2@evil.example.com/creds"; do
+    "http://169.254.170.2@evil.example.com/creds" \
+    "http://127.0.0.1:0/creds" \
+    "http://127.0.0.1:65536/creds" \
+    "http://127.0.0.1:99999/creds"; do
   assertValidationRejects "a malformed full URI of ${uri}" \
     "AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL" \
     -e AWS_SIGS_VERSION=4 \
@@ -123,5 +128,51 @@ assertValidationRejects "a stray role ARN with an empty full URI" \
   -e AWS_SIGS_VERSION=4 \
   -e AWS_CONTAINER_CREDENTIALS_FULL_URI= \
   -e AWS_ROLE_ARN="${test_role_arn}"
+
+# The full-URI mode must be announced ahead of the session-token branch (and
+# the IMDS probe after it), which would otherwise name a provider njs does
+# not use.
+assertValidationAnnounces "a full URI alongside a session token without static credentials" \
+  "${full_uri_announcement}" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://169.254.170.23/v1/credentials \
+  -e AWS_SESSION_TOKEN=entrypoint-test-session-token
+
+# EKS Pod Identity sets the full URI alongside its token file.
+assertValidationAnnounces "a full URI with a pod identity token file" \
+  "Running inside EKS with EKS pod identity" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://169.254.170.23/v1/credentials \
+  -e AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE=/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token
+
+# Deprecated credential names must fail even when a container credentials
+# branch of the ladder matches first.
+assertValidationRejects "a deprecated S3_ACCESS_KEY_ID alongside a full URI" \
+  "Deprecated the S3_ACCESS_KEY_ID" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://169.254.170.23/v1/credentials \
+  -e S3_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
+
+assertValidationRejects "a deprecated S3_ACCESS_KEY_ID inside an ECS task" \
+  "Deprecated the S3_ACCESS_KEY_ID" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/credentials \
+  -e S3_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
+
+# The settings banner reports the opt-out as in effect only for a plain-http
+# full URI.
+assertBannerContains "the opt-out in effect for a plain-http full URI" \
+  "Container Credentials From Any Host: enabled" \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}" \
+  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
+
+assertBannerContains "the opt-out set without a plain-http full URI" \
+  "Container Credentials From Any Host: set, not in effect" \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=https://creds.example.com/v1/credentials \
+  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
+
+assertBannerContains "the opt-out off by default" \
+  "Container Credentials From Any Host: disabled" \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}"
 
 echo "PASS: container credentials full URI startup checks"

@@ -1987,15 +1987,18 @@ function testWriteInvalidCredentials() {
  * Runs fetchCredentials with ngx.fetch mocked to record the URL and the
  * Authorization header it was called with, and to answer with credentials.
  *
- * @returns {Promise<{url: string, authorization: string|undefined}>}
+ * @returns {Promise<{url: string, authorization: string|undefined, host: string|undefined}>}
  */
 async function fetchWithRecordingMock() {
-    const recorded = {url: null, authorization: undefined};
+    const recorded = {url: null, authorization: undefined, host: undefined};
     globalThis.ngx.fetch = function(url, options) {
         console.log(' fetching container credentials from ' + url);
         recorded.url = url;
         if (options && options.headers && 'Authorization' in options.headers) {
             recorded.authorization = options.headers['Authorization'].toString();
+        }
+        if (options && options.headers && 'Host' in options.headers) {
+            recorded.host = options.headers['Host'].toString();
         }
         return Promise.resolve({
             ok: true,
@@ -2015,7 +2018,8 @@ async function testContainerFullUriWithTokenFile() {
     fs.writeFileSync(tokenFile, 'A_FILE_TOKEN\n');
     process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] = CONTAINER_CREDS_FULL_URI;
     process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE'] = tokenFile;
-    /* The token file wins over the plain token, as in the AWS SDKs. */
+    /* The token file wins over the plain token, as in the SDK reference
+       guide, botocore, Go and JavaScript (Java v2 prefers the plain token). */
     process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'] = 'A_PLAIN_TOKEN';
 
     try {
@@ -2084,8 +2088,8 @@ async function fetchWithRejectingMock() {
     return {urls: urls, returnedCode: state.returnedCode};
 }
 
-function testValidateContainerCredentialsUri() {
-    printHeader('testValidateContainerCredentialsUri');
+function testResolveContainerCredentialsUriChecks() {
+    printHeader('testResolveContainerCredentialsUriChecks');
     clearProviderEnv();
     const allowed = [
         'https://creds.example.com/v1/credentials',
@@ -2099,6 +2103,10 @@ function testValidateContainerCredentialsUri() {
         'http://169.254.170.23/v1/credentials',
         'http://[fd00:ec2::23]/v1/credentials',
         'http://[FD00:EC2::23]/v1/credentials',
+        'http://localhost:8080/creds',
+        'http://LOCALHOST/creds',
+        'http://127.0.0.1:1/creds',
+        'http://127.0.0.1:65535/creds',
     ];
     const rejected = [
         CONTAINER_CREDS_EMULATOR_URI,
@@ -2111,10 +2119,14 @@ function testValidateContainerCredentialsUri() {
         '169.254.170.2/creds',
         'http:///creds',
         'http://[]/creds',
-        /* Host names are refused over http, localhost included: NGINX
-           resolves them through DNS, not /etc/hosts. */
-        'http://localhost:8080/creds',
+        /* Other host names are refused over http: NGINX resolves them
+           through DNS, not /etc/hosts. */
+        'http://localhost.example.com/creds',
         'http://127.0.0.999/creds',
+        /* NGINX refuses these ports only at fetch time. */
+        'http://127.0.0.1:0/creds',
+        'http://127.0.0.1:65536/creds',
+        'http://127.0.0.1:99999/creds',
         'http://127.1/creds',
         /* NGINX ends the host only at ':', '/' or '?', so these would make
            it look up a DNS name under example.com. */
@@ -2127,12 +2139,12 @@ function testValidateContainerCredentialsUri() {
     ];
     try {
         allowed.forEach(function(uri) {
-            awscred._validateContainerCredentialsUri(uri);
+            awscred._resolveContainerCredentialsUri(uri);
         });
         rejected.forEach(function(uri) {
             let threw = false;
             try {
-                awscred._validateContainerCredentialsUri(uri);
+                awscred._resolveContainerCredentialsUri(uri);
             } catch (e) {
                 threw = true;
             }
@@ -2143,13 +2155,13 @@ function testValidateContainerCredentialsUri() {
 
         /* The opt-out lifts the host check, but not the scheme check. */
         process.env['CONTAINER_CREDENTIALS_ALLOW_ANY_HOST'] = 'true';
-        awscred._validateContainerCredentialsUri(CONTAINER_CREDS_EMULATOR_URI);
-        awscred._validateContainerCredentialsUri('http://creds.internal/v1/credentials');
+        awscred._resolveContainerCredentialsUri(CONTAINER_CREDS_EMULATOR_URI);
+        awscred._resolveContainerCredentialsUri('http://creds.internal/v1/credentials');
         let threw;
         ['ftp://172.18.0.2/creds', 'http://172.18.0.2#.example.com/creds'].forEach(function(uri) {
             threw = false;
             try {
-                awscred._validateContainerCredentialsUri(uri);
+                awscred._resolveContainerCredentialsUri(uri);
             } catch (e) {
                 threw = true;
             }
@@ -2160,7 +2172,7 @@ function testValidateContainerCredentialsUri() {
         process.env['CONTAINER_CREDENTIALS_ALLOW_ANY_HOST'] = 'false';
         threw = false;
         try {
-            awscred._validateContainerCredentialsUri(CONTAINER_CREDS_EMULATOR_URI);
+            awscred._resolveContainerCredentialsUri(CONTAINER_CREDS_EMULATOR_URI);
         } catch (e) {
             threw = true;
         }
@@ -2259,6 +2271,69 @@ async function testContainerEmptyFullUriIsUnset() {
     }
 }
 
+function testResolveContainerCredentialsUriTarget() {
+    printHeader('testResolveContainerCredentialsUriTarget');
+    clearProviderEnv();
+    const cases = [
+        /* The AWS IoT Greengrass token exchange service URI shape. */
+        ['http://localhost:2016/2016-11-01/credentialprovider/',
+            'http://127.0.0.1:2016/2016-11-01/credentialprovider/', 'localhost:2016'],
+        ['http://LocalHost/creds', 'http://127.0.0.1/creds', 'LocalHost'],
+        ['http://127.0.0.1:8080/creds?x=1#fragment', 'http://127.0.0.1:8080/creds?x=1', undefined],
+        ['http://[fd00:ec2::23]/v1/credentials', 'http://[fd00:ec2::23]/v1/credentials', undefined],
+        /* https keeps the host name, so the certificate still matches it. */
+        ['https://localhost:8443/creds', 'https://localhost:8443/creds', undefined],
+    ];
+    try {
+        cases.forEach(function(c) {
+            const target = awscred._resolveContainerCredentialsUri(c[0]);
+            if (target.uri !== c[1] || target.host !== c[2]) {
+                throw `Unexpected fetch target for ${c[0]}.\n` +
+                    `Actual:   [${target.uri} ${target.host}]\n` +
+                    `Expected: [${c[1]} ${c[2]}]`;
+            }
+        });
+    } finally {
+        clearProviderEnv();
+    }
+}
+
+async function testContainerFullUriLocalhostFetchesLoopback() {
+    printHeader('testContainerFullUriLocalhostFetchesLoopback');
+    clearProviderEnv();
+    process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] = 'http://localhost:2016/2016-11-01/credentialprovider/';
+    process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'] = 'A_PLAIN_TOKEN';
+
+    try {
+        const recorded = await fetchWithRecordingMock();
+        if (recorded.url !== 'http://127.0.0.1:2016/2016-11-01/credentialprovider/' ||
+            recorded.host !== 'localhost:2016' || recorded.authorization !== 'A_PLAIN_TOKEN') {
+            throw 'A plain-http localhost full URI must be fetched from 127.0.0.1 with its Host header.\n' +
+                `Actual: [${recorded.url} ${recorded.host} ${recorded.authorization}]`;
+        }
+    } finally {
+        clearProviderEnv();
+    }
+}
+
+async function testContainerEmptyTokenFileFallsBackToPlainToken() {
+    printHeader('testContainerEmptyTokenFileFallsBackToPlainToken');
+    clearProviderEnv();
+    process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] = CONTAINER_CREDS_FULL_URI;
+    process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE'] = '';
+    process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'] = 'A_PLAIN_TOKEN';
+
+    try {
+        const recorded = await fetchWithRecordingMock();
+        if (recorded.url !== CONTAINER_CREDS_FULL_URI || recorded.authorization !== 'A_PLAIN_TOKEN') {
+            throw 'An empty AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE must fall back to the plain token.\n' +
+                `Actual: [${recorded.url} ${recorded.authorization}]`;
+        }
+    } finally {
+        clearProviderEnv();
+    }
+}
+
 async function test() {
     await testEc2CredentialRetrieval();
     await testEcsCredentialRetrieval();
@@ -2279,11 +2354,14 @@ async function test() {
     await testContainerFullUriWithTokenFile();
     await testContainerFullUriWithPlainToken();
     await testContainerRelativeUriWinsOverFullUri();
-    testValidateContainerCredentialsUri();
+    testResolveContainerCredentialsUriChecks();
     await testContainerFullUriDisallowedHostIsNotFetched();
     await testContainerFullUriAllowAnyHost();
     await testContainerAuthorizationTokenWithNewlineIsRejected();
     await testContainerEmptyFullUriIsUnset();
+    testResolveContainerCredentialsUriTarget();
+    await testContainerFullUriLocalhostFetchesLoopback();
+    await testContainerEmptyTokenFileFallsBackToPlainToken();
     await testEc2CredentialRetrievalNon200Response();
     await testEc2CredentialRetrievalIMDSv1Fallback();
     await testEc2CredentialRetrievalIMDSv1FallbackOnTokenError();
