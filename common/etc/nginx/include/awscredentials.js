@@ -826,7 +826,7 @@ async function _fetchEC2RoleCredentials(r) {
  * A plain-http 'localhost' (the AWS IoT Greengrass token exchange service
  * hands out http://localhost:<port>/...) is fetched from 127.0.0.1 with the
  * original Host header, because the NGINX resolver would look the name up in
- * DNS. A fragment after the path or query is dropped, as HTTP clients do.
+ * DNS. A fragment after the path or query is dropped.
  *
  * @param uri {string} value of AWS_CONTAINER_CREDENTIALS_FULL_URI
  * @returns {{uri: string, host: (string|undefined)}} URL to fetch, and the Host header to send when it differs from that URL's host
