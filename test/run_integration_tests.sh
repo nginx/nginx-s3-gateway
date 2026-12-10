@@ -895,6 +895,9 @@ bash "${test_dir}/integration/test_entrypoint_sigv2_session_token.sh" "${docker_
 p "Testing STS AssumeRole guard entrypoint scripts"
 bash "${test_dir}/integration/test_entrypoint_assume_role_guards.sh" "${docker_cmd}"
 
+p "Testing container credentials full URI entrypoint checks"
+bash "${test_dir}/integration/test_entrypoint_container_full_uri.sh" "${docker_cmd}"
+
 p "Testing signature v2 instance credential provider guard entrypoint script"
 bash "${test_dir}/integration/test_entrypoint_sigv2_instance_providers.sh" "${docker_cmd}"
 

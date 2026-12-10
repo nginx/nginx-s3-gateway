@@ -61,6 +61,18 @@ const EC2_IMDS_SECURITY_CREDENTIALS_ENDPOINT = 'http://169.254.169.254/latest/me
 const EKS_POD_IDENTITY_AGENT_CREDENTIALS_ENDPOINT = 'http://169.254.170.23/v1/credentials'
 
 /**
+ * Hosts that AWS_CONTAINER_CREDENTIALS_FULL_URI may name over plain http, as
+ * in the AWS SDKs: loopback and the ECS and EKS container credential
+ * addresses. Any host is allowed over https. Addresses in 127.0.0.0/8 are
+ * matched separately.
+ * @see {@link https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html | Container credential provider}
+ * @type {string[]}
+ */
+const CONTAINER_CREDENTIALS_HTTP_ALLOWED_HOSTS = [
+    'localhost', '::1', '169.254.170.2', '169.254.170.23', 'fd00:ec2::23'
+];
+
+/**
  * Default IAM role session name used when AWS_ROLE_SESSION_NAME is not set.
  * The default is applied here rather than in the entrypoint scripts because
  * variable assignments there cannot reach the nginx master process (the
@@ -612,14 +624,15 @@ async function fetchCredentials(r) {
     } 
     /* The container credential provider's full-URI form, which EKS Pod
        Identity uses: AWS_CONTAINER_CREDENTIALS_RELATIVE_URI wins when both
-       are set, as in the AWS SDKs.
+       are set, as in the AWS SDKs. The array form of areAllEnvVarsSet treats
+       a set-but-empty value as unset.
        https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html */
-    else if (utils.areAllEnvVarsSet('AWS_CONTAINER_CREDENTIALS_FULL_URI') ||
+    else if (utils.areAllEnvVarsSet(['AWS_CONTAINER_CREDENTIALS_FULL_URI']) ||
              utils.areAllEnvVarsSet('AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE')) {
         try {
-            credentials = await _fetchEKSPodIdentityCredentials(r)
+            credentials = await _fetchContainerFullUriCredentials(r)
         } catch (e) {
-            r.error(`Could not load container credentials from the full URI: ${e}`);
+            r.error(`Could not load container credentials: ${e}`);
             _returnCredentialFetchFailure(r, cachedValidUntilMs);
             return;
         }
@@ -773,6 +786,69 @@ async function _fetchEC2RoleCredentials(r) {
 }
 
 /**
+ * Check that a container credentials full URI may be fetched. https is
+ * allowed to any host. Plain http is allowed only to the hosts in
+ * CONTAINER_CREDENTIALS_HTTP_ALLOWED_HOSTS or 127.0.0.0/8, as in the AWS
+ * SDKs, so the authorization token and the returned credentials never cross
+ * the network in clear text. CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true lifts
+ * the host check for local AWS emulators that serve container credentials
+ * from their own address over http.
+ *
+ * @param uri {string} value of AWS_CONTAINER_CREDENTIALS_FULL_URI
+ * @throws {Error} when the scheme is not http or https, or the host is not allowed
+ * @private
+ */
+function _validateContainerCredentialsUri(uri) {
+    const match = /^(https?):\/\/(\[[^\]]*\]|[^/?#:]*)(?::\d*)?(?:[/?#]|$)/i.exec(uri);
+    if (!match || match[2] === '' || match[2] === '[]') {
+        throw new Error('AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL');
+    }
+    if (match[1].toLowerCase() === 'https' ||
+        utils.parseBoolean(process.env['CONTAINER_CREDENTIALS_ALLOW_ANY_HOST'])) {
+        return;
+    }
+    const host = match[2].replace(/^\[|\]$/g, '').toLowerCase();
+    if (CONTAINER_CREDENTIALS_HTTP_ALLOWED_HOSTS.indexOf(host) !== -1 ||
+        /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) {
+        return;
+    }
+    throw new Error(`AWS_CONTAINER_CREDENTIALS_FULL_URI host ${host} is not allowed over http: ` +
+        'use https, a loopback address, 169.254.170.2, 169.254.170.23 or fd00:ec2::23, ' +
+        'or set CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true for a local emulator');
+}
+
+/**
+ * Read the Authorization header value for the container credentials
+ * endpoint: the contents of AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE, else
+ * AWS_CONTAINER_AUTHORIZATION_TOKEN. A token containing CR or LF is rejected,
+ * as in the AWS SDKs, because it would make an invalid header.
+ *
+ * @returns {string|undefined} token, or undefined when neither is set
+ * @throws {Error} when the token contains CR or LF
+ * @private
+ */
+function _readContainerAuthorizationToken() {
+    let token;
+    let source;
+    if (utils.areAllEnvVarsSet('AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE')) {
+        /* Trim the token so a trailing newline in a hand-created token file does
+           not produce an invalid Authorization header value; tokens themselves
+           never contain whitespace. */
+        token = fs.readFileSync(process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE']).toString().trim();
+        source = 'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE';
+    } else if (utils.areAllEnvVarsSet(['AWS_CONTAINER_AUTHORIZATION_TOKEN'])) {
+        token = process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'];
+        source = 'AWS_CONTAINER_AUTHORIZATION_TOKEN';
+    } else {
+        return undefined;
+    }
+    if (/[\r\n]/.test(token)) {
+        throw new Error(`The token from ${source} must not contain CR or LF characters`);
+    }
+    return token;
+}
+
+/**
  * Get the credentials needed to generate AWS signatures from the endpoint
  * named by AWS_CONTAINER_CREDENTIALS_FULL_URI, or from the EKS Pod Identity
  * Agent when it names none. The Authorization header comes from
@@ -783,16 +859,13 @@ async function _fetchEC2RoleCredentials(r) {
  * @returns {Promise<Credentials>}
  * @private
  */
-async function _fetchEKSPodIdentityCredentials() {
+async function _fetchContainerFullUriCredentials() {
     const uri = process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] || EKS_POD_IDENTITY_AGENT_CREDENTIALS_ENDPOINT;
+    _validateContainerCredentialsUri(uri);
     const headers = {};
-    if (utils.areAllEnvVarsSet('AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE')) {
-        /* Trim the token so a trailing newline in a hand-created token file does
-           not produce an invalid Authorization header value; tokens themselves
-           never contain whitespace. */
-        headers['Authorization'] = fs.readFileSync(process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE']).toString().trim();
-    } else if (utils.areAllEnvVarsSet('AWS_CONTAINER_AUTHORIZATION_TOKEN')) {
-        headers['Authorization'] = process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'];
+    const token = _readContainerAuthorizationToken();
+    if (token !== undefined) {
+        headers['Authorization'] = token;
     }
     let resp = await ngx.fetch(uri, {
         headers: headers,
@@ -1108,5 +1181,6 @@ export default {
     _parseStsEndpointUrl,
     _readStaticCredentials,
     _returnCredentialFetchFailure,
-    _tryAcquireCredentialRefreshLock
+    _tryAcquireCredentialRefreshLock,
+    _validateContainerCredentialsUri
 }

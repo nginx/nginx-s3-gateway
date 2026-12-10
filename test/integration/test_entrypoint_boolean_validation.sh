@@ -62,7 +62,8 @@ container_setup="true"
 # keep passing: it is what a bare compose pass-through key delivers when the
 # invoking shell leaves the variable unset.
 for name in FOUR_O_FOUR_ON_EMPTY_BUCKET DEBUG AWS_EC2_METADATA_V1_DISABLED \
-    PROXY_CACHE_BYPASS_NO_CACHE ACCESS_LOG_CACHE_STATUS; do
+    PROXY_CACHE_BYPASS_NO_CACHE ACCESS_LOG_CACHE_STATUS \
+    CONTAINER_CREDENTIALS_ALLOW_ANY_HOST; do
   assertValidationRejects "${name}='on'" "${name} contains an invalid value" \
     -e "${name}=on"
   assertValidationAccepts "${name}='yes'" -e "${name}=yes"

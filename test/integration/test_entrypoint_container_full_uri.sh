@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+
+#
+#  Copyright 2026 F5, Inc.
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#  You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+#
+
+# Tests for the startup checks on AWS_CONTAINER_CREDENTIALS_FULL_URI, the
+# full-URI form of the container credential provider: the credential ladder
+# announces it, an empty value counts as unset, and a plain-http URL must name
+# a loopback or ECS/EKS credential address unless
+# CONTAINER_CREDENTIALS_ALLOW_ANY_HOST is true, as in the AWS SDKs.
+# See https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html
+#
+# These only need the image, not the compose environment. Every container runs
+# with --network none so that the IMDS probe in the credential ladder always
+# fails and cannot satisfy the credential requirement.
+
+set -o errexit   # abort on nonzero exit status
+set -o pipefail  # don't hide errors within pipes
+
+docker_cmd=$1
+
+set -o nounset   # abort on unbound variable
+
+# The shared runInImage and assertion helpers; also validates ${docker_cmd}.
+. "$(dirname "${BASH_SOURCE[0]}")/entrypoint_test_lib.sh" "${docker_cmd}"
+
+test_role_arn="arn:aws:iam::000000000000:role/entrypoint-test"
+full_uri_announcement="Using container credentials from AWS_CONTAINER_CREDENTIALS_FULL_URI"
+host_error="is not allowed over http"
+emulator_uri="http://172.18.0.2:4566/v2/credentials/example"
+
+for uri in \
+    "http://169.254.170.2/v2/credentials/example" \
+    "http://169.254.170.23/v1/credentials" \
+    "http://[fd00:ec2::23]/v1/credentials" \
+    "http://127.0.0.1:8080/creds" \
+    "http://localhost:8080/creds" \
+    "http://[::1]:8080/creds" \
+    "https://creds.example.com/v1/credentials"; do
+  assertValidationAnnounces "a full URI of ${uri}" "${full_uri_announcement}" \
+    -e AWS_SIGS_VERSION=4 \
+    -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${uri}" \
+    -e AWS_CONTAINER_AUTHORIZATION_TOKEN=entrypoint-test-token
+done
+
+for uri in \
+    "${emulator_uri}" \
+    "http://creds.internal/v1/credentials" \
+    "http://169.254.170.2@evil.example.com/creds"; do
+  assertValidationRejects "a plain-http full URI of ${uri}" "${host_error}" \
+    -e AWS_SIGS_VERSION=4 \
+    -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${uri}"
+done
+
+assertValidationRejects "a full URI that is not an http or https URL" \
+  "AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=ftp://127.0.0.1/creds
+
+assertValidationAnnounces "an emulator full URI with CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true" \
+  "${full_uri_announcement}" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}" \
+  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
+
+assertValidationRejects "an emulator full URI with CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=false" \
+  "${host_error}" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}" \
+  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=false
+
+# The host check applies only when njs will use the full URI: the ECS relative
+# URI wins over it, so a full URI alongside one must not fail startup.
+assertValidationAnnounces "a disallowed full URI alongside an ECS relative URI" \
+  "Running inside an ECS task, using container credentials" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/credentials \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}"
+
+# Without static credentials njs ignores a stray role ARN and serves via the
+# full URI, as it does for EKS pod identity, so the stray-ARN fail-fast must
+# NOT fire.
+assertValidationAnnounces "a stray role ARN with a full URI without static credentials" \
+  "${full_uri_announcement}" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://169.254.170.23/v1/credentials \
+  -e AWS_ROLE_ARN="${test_role_arn}"
+
+# A set-but-empty full URI (a bare compose pass-through key) counts as unset,
+# matching njs, so it must neither announce the full-URI mode nor exempt a
+# stray role ARN from the fail-fast.
+assertValidationRejects "a stray role ARN with an empty full URI" \
+  "Required AWS_ACCESS_KEY_ID (or AWS_ACCESS_KEY_ID_FILE) environment variable missing" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI= \
+  -e AWS_ROLE_ARN="${test_role_arn}"
+
+echo "PASS: container credentials full URI startup checks"

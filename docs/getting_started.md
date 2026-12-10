@@ -32,6 +32,7 @@ the documented `true`/`false` forms.
 | `AWS_SECRET_ACCESS_KEY_FILE`          | No        |                                                                                                                                                       |                                                     | Path to a file holding the secret access key, for use with container secret stores such as Docker secrets. Mutually exclusive with `AWS_SECRET_ACCESS_KEY`. See [Supplying Credentials from Files](#supplying-credentials-from-files-docker-secrets)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `AWS_SESSION_TOKEN_FILE`              | No        |                                                                                                                                                       |                                                     | Path to a file holding the session token, for use with container secret stores such as Docker secrets. Mutually exclusive with `AWS_SESSION_TOKEN`. Requires `AWS_SIGS_VERSION=4` (see `AWS_SESSION_TOKEN`). See [Supplying Credentials from Files](#supplying-credentials-from-files-docker-secrets)                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `AWS_EC2_METADATA_V1_DISABLED`        | No        | `true`, `false`                                                                                                                                       | `false`                                             | Flag disabling the IMDSv1 fallback for EC2 instance credentials, so that credential retrieval fails closed when an IMDSv2 token cannot be obtained. See [Running in EC2 with an IAM Policy](#running-in-ec2-with-an-iam-policy).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `CONTAINER_CREDENTIALS_ALLOW_ANY_HOST` | No        | `true`, `false`                                                                                                                                       | `false`                                             | Flag allowing `AWS_CONTAINER_CREDENTIALS_FULL_URI` to name any host over plain `http`. Leave it off outside local AWS emulators: without it the gateway, like the AWS SDKs, accepts plain `http` only to loopback and the ECS and EKS credential addresses. See [Running with Another Container Credentials Endpoint](#running-with-another-container-credentials-endpoint).                                                                                                                                                                                                                                                                                                                                                                                         |
 | `S3_BUCKET_NAME`                      | Yes       |                                                                                                                                                       |                                                     | Name of S3 bucket to proxy requests to                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `S3_REGION`                           | Yes       |                                                                                                                                                       |                                                     | Region associated with API                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `S3_SERVER_PORT`                      | Yes       |                                                                                                                                                       |                                                     | SSL/TLS port to connect to                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -1112,10 +1113,8 @@ using [Pod Identities](https://docs.aws.amazon.com/eks/latest/userguide/pod-iden
     using the EKS Pod Identity Agent.
 - Requires `AWS_SIGS_VERSION=4`: pod identity credentials always include a session token, which v2 signatures cannot
   cover; the container refuses to start otherwise.
-- Any other credentials endpoint works the same way: the gateway fetches `AWS_CONTAINER_CREDENTIALS_FULL_URI`, sending
-  the contents of `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` or else `AWS_CONTAINER_AUTHORIZATION_TOKEN` as the
-  `Authorization` header, as the [AWS SDKs do](https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html).
-  `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` wins when both are set.
+- Other container credentials endpoints are covered in
+  [Running with Another Container Credentials Endpoint](#running-with-another-container-credentials-endpoint).
 
 The minimal set of resources to deploy is the same than for
 [Running on EKS with IAM roles for service accounts](#running-on-eks-with-iam-roles-for-service-accounts), except
@@ -1127,6 +1126,34 @@ kind: ServiceAccount
 metadata:
   name: nginx-s3-gateway
 ```
+
+## Running with Another Container Credentials Endpoint
+
+The gateway supports the full-URI form of the
+[container credential provider](https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html),
+which EKS Pod Identity uses and other runtimes can use too:
+
+- `AWS_CONTAINER_CREDENTIALS_FULL_URI` - URL the gateway fetches credentials from. When it is unset or empty and
+  `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` is set, the gateway uses the EKS Pod Identity Agent at
+  `http://169.254.170.23/v1/credentials`.
+- `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` - file whose contents are sent as the `Authorization` header.
+- `AWS_CONTAINER_AUTHORIZATION_TOKEN` - token sent as the `Authorization` header when there is no token file.
+  A token containing CR or LF is rejected.
+
+`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` (ECS) and `AWS_WEB_IDENTITY_TOKEN_FILE` take precedence over the full URI.
+Like the AWS SDKs, the gateway accepts an `https` URL to any host, but a plain `http` URL only to a loopback address
+(`localhost`, `127.0.0.0/8`, `::1`), `169.254.170.2`, `169.254.170.23` or `fd00:ec2::23`. The container refuses to
+start with any other `http` host.
+
+Local AWS emulators often serve container credentials from their own container address over plain `http`. To use
+one, set `CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true`. Don't set it anywhere else: it lets the authorization token and
+the credentials cross the network in clear text.
+
+Notes:
+
+- Requires `AWS_SIGS_VERSION=4`, because these credentials always include a session token.
+- An `https` endpoint with a private certificate authority needs `JS_TRUSTED_CERT_PATH`.
+- A host name is resolved by the NGINX resolver (see `DNS_RESOLVERS`), which does not read `/etc/hosts`.
 
 ## Troubleshooting
 
