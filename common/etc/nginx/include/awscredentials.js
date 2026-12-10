@@ -901,10 +901,11 @@ const RFC3339_TIMESTAMP_PATTERN =
     /^([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt]([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]+)?(?:[Zz]|([+-])([0-9]{2}):([0-9]{2}))$/;
 
 /**
- * Parse an RFC 3339 timestamp strictly, as the AWS SDK for JavaScript does
- * for container credentials. njs's Date.parse is no substitute: it returns
- * NaN for a numeric offset such as '+00:00' and accepts out-of-range fields
- * such as '2099-13-45T99:00:00Z'.
+ * Parse an RFC 3339 timestamp strictly. The field rules match the AWS SDK for
+ * JavaScript's container credentials parser, which accepts only 'Z'; a
+ * numeric offset is accepted too, as the Java, Python and Go SDKs do. njs's
+ * Date.parse is no substitute: it returns NaN for a numeric offset such as
+ * '+00:00' and accepts out-of-range fields such as '2099-13-45T99:00:00Z'.
  *
  * @param value {string} timestamp to parse
  * @returns {number} milliseconds since the epoch, or NaN when the value is
@@ -922,9 +923,14 @@ function _parseRfc3339Timestamp(value) {
     const hour = parseInt(match[4], 10);
     const minute = parseInt(match[5], 10);
     const second = parseInt(match[6], 10);
-    /* Day 0 of the next month is the last day of this one. */
-    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-    if (month < 1 || month > 12 || day < 1 || day > daysInMonth ||
+    if (month < 1 || month > 12) {
+        return NaN;
+    }
+    /* Computed directly rather than with Date.UTC, which reads years 0-99
+       as 1900-1999. */
+    const isLeapYear = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+    const daysInMonth = [31, isLeapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+    if (day < 1 || day > daysInMonth ||
         hour > 23 || minute > 59 || second > 60) {
         return NaN;
     }
@@ -939,8 +945,11 @@ function _parseRfc3339Timestamp(value) {
     }
     const fractionMs = match[7] !== undefined ?
         Math.floor(parseFloat('0' + match[7]) * 1000) : 0;
-    return Date.UTC(year, month - 1, day, hour, minute, second, fractionMs) -
-        offsetMinutes * 60000;
+    /* setUTCFullYear takes the year as given, so years 0-99 stay as they are. */
+    const date = new Date(0);
+    date.setUTCFullYear(year, month - 1, day);
+    date.setUTCHours(hour, minute, second, fractionMs);
+    return date.getTime() - offsetMinutes * 60000;
 }
 
 /**
