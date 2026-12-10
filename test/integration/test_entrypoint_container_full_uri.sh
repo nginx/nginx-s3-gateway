@@ -47,8 +47,8 @@ for uri in \
     "http://169.254.170.23/v1/credentials" \
     "http://[fd00:ec2::23]/v1/credentials" \
     "http://127.0.0.1:8080/creds" \
-    "http://localhost:8080/creds" \
     "http://[::1]:8080/creds" \
+    "HTTP://[FD00:EC2::23]/v1/credentials" \
     "https://creds.example.com/v1/credentials"; do
   assertValidationAnnounces "a full URI of ${uri}" "${full_uri_announcement}" \
     -e AWS_SIGS_VERSION=4 \
@@ -59,19 +59,35 @@ done
 for uri in \
     "${emulator_uri}" \
     "http://creds.internal/v1/credentials" \
-    "http://169.254.170.2@evil.example.com/creds"; do
+    "http://localhost:8080/creds" \
+    "http://127.0.0.999/creds"; do
   assertValidationRejects "a plain-http full URI of ${uri}" "${host_error}" \
     -e AWS_SIGS_VERSION=4 \
     -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${uri}"
 done
 
-assertValidationRejects "a full URI that is not an http or https URL" \
+# NGINX ends the host only at ':', '/' or '?', so a '#' after an allowed
+# address would make it look up a DNS name under example.com. These, and
+# userinfo before the host, fail the URI pattern, with or without the opt-out.
+for uri in \
+    "ftp://127.0.0.1/creds" \
+    "http://127.0.0.1#.example.com/creds" \
+    "http://169.254.170.2#.example.com:80/creds" \
+    "http://169.254.170.2@evil.example.com/creds"; do
+  assertValidationRejects "a malformed full URI of ${uri}" \
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL" \
+    -e AWS_SIGS_VERSION=4 \
+    -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${uri}"
+done
+
+assertValidationRejects "a malformed full URI with CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true" \
   "AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL" \
   -e AWS_SIGS_VERSION=4 \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=ftp://127.0.0.1/creds
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI="http://172.18.0.2#.example.com/creds" \
+  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
 
 assertValidationAnnounces "an emulator full URI with CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true" \
-  "${full_uri_announcement}" \
+  "WARNING: CONTAINER_CREDENTIALS_ALLOW_ANY_HOST is true" \
   -e AWS_SIGS_VERSION=4 \
   -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}" \
   -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true

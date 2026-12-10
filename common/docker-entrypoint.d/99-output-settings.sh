@@ -56,6 +56,17 @@ else
   sts_assume_role="disabled"
 fi
 
+# CONTAINER_CREDENTIALS_ALLOW_ANY_HOST turns off the plain-http host check on
+# AWS_CONTAINER_CREDENTIALS_FULL_URI, so report it where operators look. The
+# spellings match gateway_env_lib.sh#parseBoolean, which this POSIX script
+# does not source.
+case "${CONTAINER_CREDENTIALS_ALLOW_ANY_HOST:-}" in
+  [Tt][Rr][Uu][Ee] | [Yy][Ee][Ss] | 1)
+    container_credentials_any_host="enabled (plain-http credential fetches to any host)" ;;
+  *)
+    container_credentials_any_host="disabled" ;;
+esac
+
 # S3_UPSTREAM and S3_HOST_HEADER are computed per S3_STYLE by
 # 01-set-defaults.envsh (sourced by the entrypoint before this script runs),
 # so report those rather than assuming the virtual-host form - path style
@@ -65,6 +76,7 @@ S3 Backend Environment:
   Service: ${S3_SERVICE:-s3}
   Access Key ID: ${access_key_id}
   STS AssumeRole: ${sts_assume_role}
+  Container Credentials From Any Host: ${container_credentials_any_host}
   Origin: ${S3_SERVER_PROTO}://${S3_UPSTREAM}
   Host Header: ${S3_HOST_HEADER}
   Origin TLS Verification: ${origin_tls_verification}

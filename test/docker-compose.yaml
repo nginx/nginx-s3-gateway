@@ -47,6 +47,7 @@ services:
       PROXY_CACHE_BYPASS_NO_CACHE:
       PROXY_CACHE_IGNORE_HEADERS:
       ACCESS_LOG_CACHE_STATUS:
+      CONTAINER_CREDENTIALS_ALLOW_ANY_HOST:
       # Interpolated with defaults rather than bare pass-through keys: a bare
       # key whose variable is unset in the invoking shell is REMOVED from the
       # container's environment, taking the image's ENV CORS_ENABLED=0 with
