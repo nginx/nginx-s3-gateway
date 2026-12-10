@@ -79,10 +79,18 @@ const ECS_CREDS_URL = `http://169.254.170.2${ECS_CREDS_RELATIVE_URI}`;
 
 /**
  * URL assigned to AWS_CONTAINER_CREDENTIALS_FULL_URI by tests exercising the
- * full-URI form of the container credential provider. Deliberately not the
- * EKS Pod Identity Agent address, so a test fails if that default is used.
+ * full-URI form of the container credential provider. A loopback address, so
+ * the plain-http host check allows it, and deliberately not the EKS Pod
+ * Identity Agent address, so a test fails if that default is used.
  */
-const CONTAINER_CREDS_FULL_URI = 'http://172.18.0.2:4566/v2/credentials/example';
+const CONTAINER_CREDS_FULL_URI = 'http://127.0.0.1:8080/v2/credentials/example';
+
+/**
+ * A full URI on a private network address, like the ones local AWS emulators
+ * hand out. The AWS SDKs and the gateway refuse it over plain http unless
+ * CONTAINER_CREDENTIALS_ALLOW_ANY_HOST is true.
+ */
+const CONTAINER_CREDS_EMULATOR_URI = 'http://172.18.0.2:4566/v2/credentials/example';
 
 /**
  * Key used by awscredentials.js for the OSS shared-dictionary cache.
@@ -113,6 +121,7 @@ function clearProviderEnv() {
     delete process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE'];
     delete process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'];
     delete process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'];
+    delete process.env['CONTAINER_CREDENTIALS_ALLOW_ANY_HOST'];
     delete process.env['AWS_ROLE_ARN'];
 }
 
@@ -2058,6 +2067,181 @@ async function testContainerRelativeUriWinsOverFullUri() {
     }
 }
 
+/**
+ * Runs fetchCredentials with ngx.fetch mocked to record every URL and reject,
+ * and returns the URLs and the status the request was answered with.
+ *
+ * @returns {Promise<{urls: string[], returnedCode: number|null}>}
+ */
+async function fetchWithRejectingMock() {
+    const urls = [];
+    const state = {returnedCode: null};
+    globalThis.ngx.fetch = function(url) {
+        urls.push(url);
+        return Promise.reject(new Error('mock endpoint refused'));
+    };
+    await awscred.fetchCredentials(makeRecordingRequest(state));
+    return {urls: urls, returnedCode: state.returnedCode};
+}
+
+function testValidateContainerCredentialsUri() {
+    printHeader('testValidateContainerCredentialsUri');
+    clearProviderEnv();
+    const allowed = [
+        'https://creds.example.com/v1/credentials',
+        'HTTPS://172.18.0.2:4566/creds',
+        'http://localhost:8080/creds',
+        'http://127.0.0.1/creds',
+        'http://127.1.2.3:9000',
+        'http://[::1]:8080/creds',
+        'http://169.254.170.2/v2/credentials/abc',
+        'http://169.254.170.23/v1/credentials',
+        'http://[fd00:ec2::23]/v1/credentials',
+        'http://[FD00:EC2::23]/v1/credentials',
+    ];
+    const rejected = [
+        CONTAINER_CREDS_EMULATOR_URI,
+        'http://creds.internal/v1/credentials',
+        'http://169.254.170.2.example.com/creds',
+        'http://169.254.170.2@evil.example.com/creds',
+        'http://128.0.0.1/creds',
+        'ftp://127.0.0.1/creds',
+        'file:///etc/passwd',
+        '169.254.170.2/creds',
+        'http:///creds',
+        'http://[]/creds',
+    ];
+    try {
+        allowed.forEach(function(uri) {
+            awscred._validateContainerCredentialsUri(uri);
+        });
+        rejected.forEach(function(uri) {
+            let threw = false;
+            try {
+                awscred._validateContainerCredentialsUri(uri);
+            } catch (e) {
+                threw = true;
+            }
+            if (!threw) {
+                throw `Expected the full URI to be rejected: ${uri}`;
+            }
+        });
+
+        /* The opt-out lifts the host check, but not the scheme check. */
+        process.env['CONTAINER_CREDENTIALS_ALLOW_ANY_HOST'] = 'true';
+        awscred._validateContainerCredentialsUri(CONTAINER_CREDS_EMULATOR_URI);
+        awscred._validateContainerCredentialsUri('http://creds.internal/v1/credentials');
+        let threw = false;
+        try {
+            awscred._validateContainerCredentialsUri('ftp://172.18.0.2/creds');
+        } catch (e) {
+            threw = true;
+        }
+        if (!threw) {
+            throw 'CONTAINER_CREDENTIALS_ALLOW_ANY_HOST must not allow schemes other than http and https';
+        }
+        process.env['CONTAINER_CREDENTIALS_ALLOW_ANY_HOST'] = 'false';
+        threw = false;
+        try {
+            awscred._validateContainerCredentialsUri(CONTAINER_CREDS_EMULATOR_URI);
+        } catch (e) {
+            threw = true;
+        }
+        if (!threw) {
+            throw 'CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=false must keep the host check';
+        }
+    } finally {
+        clearProviderEnv();
+    }
+}
+
+async function testContainerFullUriDisallowedHostIsNotFetched() {
+    printHeader('testContainerFullUriDisallowedHostIsNotFetched');
+    clearProviderEnv();
+    process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] = CONTAINER_CREDS_EMULATOR_URI;
+    process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'] = 'A_PLAIN_TOKEN';
+
+    try {
+        const result = await fetchWithRejectingMock();
+        if (result.urls.length !== 0) {
+            throw 'A full URI on a disallowed http host must not be fetched, ' +
+                `but the gateway fetched: ${result.urls.join(', ')}`;
+        }
+        if (result.returnedCode !== 500) {
+            throw 'Expected the credentials fetch to fail with 500, got: ' + result.returnedCode;
+        }
+    } finally {
+        clearProviderEnv();
+    }
+}
+
+async function testContainerFullUriAllowAnyHost() {
+    printHeader('testContainerFullUriAllowAnyHost');
+    clearProviderEnv();
+    process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] = CONTAINER_CREDS_EMULATOR_URI;
+    process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'] = 'A_PLAIN_TOKEN';
+    process.env['CONTAINER_CREDENTIALS_ALLOW_ANY_HOST'] = 'true';
+
+    try {
+        const recorded = await fetchWithRecordingMock();
+        if (recorded.url !== CONTAINER_CREDS_EMULATOR_URI || recorded.authorization !== 'A_PLAIN_TOKEN') {
+            throw 'CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true must allow an emulator full URI.\n' +
+                `Actual:   [${recorded.url} ${recorded.authorization}]\n` +
+                `Expected: [${CONTAINER_CREDS_EMULATOR_URI} A_PLAIN_TOKEN]`;
+        }
+    } finally {
+        clearProviderEnv();
+    }
+}
+
+async function testContainerAuthorizationTokenWithNewlineIsRejected() {
+    printHeader('testContainerAuthorizationTokenWithNewlineIsRejected');
+    clearProviderEnv();
+    const tokenFile = tempFilePath('full-uri-crlf-token-unit-test', '');
+    process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] = CONTAINER_CREDS_FULL_URI;
+
+    try {
+        process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'] = 'A_TOKEN\r\nX-Injected: 1';
+        let result = await fetchWithRejectingMock();
+        if (result.urls.length !== 0 || result.returnedCode !== 500) {
+            throw 'A plain token containing CR or LF must be rejected before any fetch.';
+        }
+
+        /* Only the token file's surrounding whitespace is trimmed: a newline
+           inside it is still rejected. */
+        delete process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'];
+        fs.writeFileSync(tokenFile, 'A_TOKEN\nX-Injected: 1\n');
+        process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE'] = tokenFile;
+        result = await fetchWithRejectingMock();
+        if (result.urls.length !== 0 || result.returnedCode !== 500) {
+            throw 'A token file containing an inner newline must be rejected before any fetch.';
+        }
+    } finally {
+        clearProviderEnv();
+        removeIfExists(tokenFile);
+    }
+}
+
+async function testContainerEmptyFullUriIsUnset() {
+    printHeader('testContainerEmptyFullUriIsUnset');
+    clearProviderEnv();
+    /* A bare compose pass-through key leaves the variable set but empty; it
+       must not select the full-URI provider, so the gateway falls through to
+       IMDS as before. */
+    process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] = '';
+    process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'] = 'A_PLAIN_TOKEN';
+
+    try {
+        const result = await fetchWithRejectingMock();
+        if (result.urls.length === 0 || result.urls[0].indexOf('http://169.254.169.254/') !== 0) {
+            throw 'An empty AWS_CONTAINER_CREDENTIALS_FULL_URI must fall through to IMDS.\n' +
+                `Fetched: [${result.urls.join(', ')}]`;
+        }
+    } finally {
+        clearProviderEnv();
+    }
+}
+
 async function test() {
     await testEc2CredentialRetrieval();
     await testEcsCredentialRetrieval();
@@ -2078,6 +2262,11 @@ async function test() {
     await testContainerFullUriWithTokenFile();
     await testContainerFullUriWithPlainToken();
     await testContainerRelativeUriWinsOverFullUri();
+    testValidateContainerCredentialsUri();
+    await testContainerFullUriDisallowedHostIsNotFetched();
+    await testContainerFullUriAllowAnyHost();
+    await testContainerAuthorizationTokenWithNewlineIsRejected();
+    await testContainerEmptyFullUriIsUnset();
     await testEc2CredentialRetrievalNon200Response();
     await testEc2CredentialRetrievalIMDSv1Fallback();
     await testEc2CredentialRetrievalIMDSv1FallbackOnTokenError();

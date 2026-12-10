@@ -200,7 +200,7 @@ elif [[ -v AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ]]; then
 # neither temporary source credentials nor an IMDS-capable host skips the
 # requirement.
 # See https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html
-elif [ "${assume_role_selected}" = 1 ] && [[ ! -v AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ]] && [[ ! -v AWS_CONTAINER_CREDENTIALS_FULL_URI ]]; then
+elif [ "${assume_role_selected}" = 1 ] && [[ ! -v AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ]] && [ -z "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ]; then
   echo "AWS_ROLE_ARN selects STS AssumeRole mode, but the static credentials that must sign the AssumeRole request are missing - add them or remove AWS_ROLE_ARN"
   requireStaticCredential "AWS_ACCESS_KEY_ID"
   requireStaticCredential "AWS_SECRET_ACCESS_KEY"
@@ -232,7 +232,7 @@ elif [[ -v AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ]]; then
 
 # e) Using container credentials from a full URI, without a pod identity token file.
 #    See https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html
-elif [[ -v AWS_CONTAINER_CREDENTIALS_FULL_URI ]]; then
+elif [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ]; then
   echo "Using container credentials from AWS_CONTAINER_CREDENTIALS_FULL_URI"
 
 elif [[ -v S3_ACCESS_KEY_ID ]]; then
@@ -347,7 +347,7 @@ fi
 for name in ALLOW_DIRECTORY_LIST PROVIDE_INDEX_PAGE \
     APPEND_SLASH_FOR_POSSIBLE_DIRECTORY FOUR_O_FOUR_ON_EMPTY_BUCKET DEBUG \
     AWS_EC2_METADATA_V1_DISABLED CORS_ENABLED PROXY_CACHE_BYPASS_NO_CACHE \
-    ACCESS_LOG_CACHE_STATUS; do
+    ACCESS_LOG_CACHE_STATUS CONTAINER_CREDENTIALS_ALLOW_ANY_HOST; do
   validateBooleanVar "${name}" "${!name:-}" || failed=1
 done
 
@@ -434,6 +434,42 @@ case "${PREFIX_LEADING_DIRECTORY_PATH:-}" in
     failed=1
     ;;
 esac
+
+# AWS_CONTAINER_CREDENTIALS_FULL_URI, when njs will use it, must pass the
+# same check as _validateContainerCredentialsUri in awscredentials.js and the
+# AWS SDKs: https to any host, plain http only to loopback or the ECS and EKS
+# container credential addresses, unless CONTAINER_CREDENTIALS_ALLOW_ANY_HOST
+# is true (for local AWS emulators). Failing here gives a clear startup error
+# instead of a 500 on every request.
+# See https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html
+if [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] \
+  && [ "${static_credentials_configured}" = 0 ] \
+  && [[ ! -v AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ]] \
+  && [[ ! -v AWS_WEB_IDENTITY_TOKEN_FILE ]]; then
+  full_uri_re='^([Hh][Tt][Tt][Pp][Ss]?)://(\[[^]]*\]|[^/?#:]*)(:[0-9]*)?([/?#].*)?$'
+  if [[ ! "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" =~ ${full_uri_re} ]] \
+    || [ -z "${BASH_REMATCH[2]}" ] || [ "${BASH_REMATCH[2]}" = "[]" ]; then
+    >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL"
+    failed=1
+  else
+    full_uri_scheme="${BASH_REMATCH[1],,}"
+    full_uri_host="${BASH_REMATCH[2],,}"
+    full_uri_host="${full_uri_host#[}"
+    full_uri_host="${full_uri_host%]}"
+    if [ "${full_uri_scheme}" = "http" ] \
+      && [ "$(parseBoolean "${CONTAINER_CREDENTIALS_ALLOW_ANY_HOST:-}")" != 1 ]; then
+      case "${full_uri_host}" in
+        localhost | ::1 | 169.254.170.2 | 169.254.170.23 | fd00:ec2::23) ;;
+        *)
+          if [[ ! "${full_uri_host}" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
+            >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI host ${full_uri_host} is not allowed over http: use https, a loopback address, 169.254.170.2, 169.254.170.23 or fd00:ec2::23, or set CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true for a local emulator"
+            failed=1
+          fi
+          ;;
+      esac
+    fi
+  fi
+fi
 
 if [ $failed -gt 0 ]; then
   exit 1
