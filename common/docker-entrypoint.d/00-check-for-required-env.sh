@@ -450,10 +450,11 @@ case "${PREFIX_LEADING_DIRECTORY_PATH:-}" in
 esac
 
 # AWS_CONTAINER_CREDENTIALS_FULL_URI, when njs will use it, must pass the
-# same check as _validateContainerCredentialsUri in awscredentials.js. The
-# URI must be http or https with a host of letters, digits, dots and dashes
-# or a bracketed IPv6 literal, then an optional port, then '/', '?' or the
-# end: NGINX ends the host only at ':', '/' or '?', so a looser pattern would
+# same check as _resolveContainerCredentialsUri in awscredentials.js. The
+# URI must hold only visible ASCII characters and be http or https with a
+# host of letters, digits, dots and dashes or a bracketed IPv6 literal (with
+# a colon: ngx.fetch refuses a bracketed IPv4 address), then an optional
+# port, then '/', '?' or the end: NGINX ends the host only at ':', '/' or '?', so a looser pattern would
 # let 'http://127.0.0.1#.example.com/' pass as 127.0.0.1 while NGINX looks
 # up '127.0.0.1#.example.com' in DNS. https is then allowed to any host, and
 # plain http only to localhost, 127.0.0.0/8, [::1], 169.254.170.2,
@@ -462,15 +463,18 @@ esac
 # the name up in DNS rather than /etc/hosts; other host names are refused
 # over http for that reason. A port must be 1-65535.
 # CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true lifts the host check (not the URI
-# checks) for local AWS emulators. Failing here gives a clear startup error
+# checks) for local AWS emulators, with a warning when it lets through a host
+# the check would refuse. Failing here gives a clear startup error
 # instead of a 500 on every request.
 # See https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html
 if [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] \
   && [ "${static_credentials_configured}" = 0 ] \
   && [[ ! -v AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ]] \
   && [[ ! -v AWS_WEB_IDENTITY_TOKEN_FILE ]]; then
-  full_uri_re='^([Hh][Tt][Tt][Pp][Ss]?)://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?([/?].*)?$'
-  if [[ "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" =~ [[:space:][:cntrl:]] ]] \
+  full_uri_re='^([Hh][Tt][Tt][Pp][Ss]?)://(\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?([/?].*)?$'
+  # LC_ALL=C in a subshell makes the range byte-wise: anything outside
+  # 0x21-0x7e (space, control or non-ASCII bytes) is refused, as in njs.
+  if (LC_ALL=C; [[ "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" =~ [^!-~] ]]) \
     || [[ ! "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" =~ ${full_uri_re} ]] \
     || { [ -n "${BASH_REMATCH[3]}" ] \
          && { [ "$((10#${BASH_REMATCH[3]#:}))" -lt 1 ] || [ "$((10#${BASH_REMATCH[3]#:}))" -gt 65535 ]; }; }; then
@@ -484,18 +488,22 @@ if [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] \
     ipv4_octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
     ipv4_loopback_re="^127\.${ipv4_octet}\.${ipv4_octet}\.${ipv4_octet}\$"
     if [ "${full_uri_scheme}" = "http" ]; then
-      if [ "$(parseBoolean "${CONTAINER_CREDENTIALS_ALLOW_ANY_HOST:-}")" = 1 ]; then
-        echo "WARNING: CONTAINER_CREDENTIALS_ALLOW_ANY_HOST is true - fetching container credentials from ${full_uri_host} over plain http. Use this only with a local AWS emulator."
-      else
-        case "${full_uri_host}" in
-          localhost | ::1 | 169.254.170.2 | 169.254.170.23 | fd00:ec2::23) ;;
-          *)
-            if [[ ! "${full_uri_host}" =~ ${ipv4_loopback_re} ]]; then
-              >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI host ${full_uri_host} is not allowed over http: use https, localhost, a 127.0.0.0/8 or [::1] loopback address, 169.254.170.2, 169.254.170.23 or [fd00:ec2::23], or set CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true for a local emulator"
-              failed=1
-            fi
-            ;;
-        esac
+      full_uri_host_allowed=0
+      case "${full_uri_host}" in
+        localhost | ::1 | 169.254.170.2 | 169.254.170.23 | fd00:ec2::23) full_uri_host_allowed=1 ;;
+        *)
+          if [[ "${full_uri_host}" =~ ${ipv4_loopback_re} ]]; then
+            full_uri_host_allowed=1
+          fi
+          ;;
+      esac
+      if [ "${full_uri_host_allowed}" = 0 ]; then
+        if [ "$(parseBoolean "${CONTAINER_CREDENTIALS_ALLOW_ANY_HOST:-}")" = 1 ]; then
+          echo "WARNING: CONTAINER_CREDENTIALS_ALLOW_ANY_HOST is true - fetching container credentials from ${full_uri_host} over plain http. Use this only with a local AWS emulator."
+        else
+          >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI host ${full_uri_host} is not allowed over http: use https, localhost, a 127.0.0.0/8 or [::1] loopback address, 169.254.170.2, 169.254.170.23 or [fd00:ec2::23], or set CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true for a local emulator"
+          failed=1
+        fi
       fi
     fi
   fi

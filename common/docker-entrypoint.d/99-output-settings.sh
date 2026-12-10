@@ -58,18 +58,30 @@ fi
 
 # CONTAINER_CREDENTIALS_ALLOW_ANY_HOST turns off the plain-http host check on
 # AWS_CONTAINER_CREDENTIALS_FULL_URI, so report it where operators look - as
-# in effect only when a plain-http full URI is configured, since it changes
-# nothing otherwise. The spellings match gateway_env_lib.sh#parseBoolean,
-# which this POSIX script does not source.
+# in effect only when it changes something: the full URI is the credential
+# source (no static credentials, ECS relative URI or web identity token file
+# wins first) and it is a plain-http URI whose host the check would refuse.
+# The host list matches 00-check-for-required-env.sh, which has already
+# validated the URI; 127.* is enough here because that script refuses
+# anything that is not a valid 127.0.0.0/8 address. The spellings match
+# gateway_env_lib.sh#parseBoolean, which this POSIX script does not source.
 container_credentials_any_host="disabled"
 case "${CONTAINER_CREDENTIALS_ALLOW_ANY_HOST:-}" in
   [Tt][Rr][Uu][Ee] | [Yy][Ee][Ss] | 1)
-    case "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" in
-      [Hh][Tt][Tt][Pp]://*)
-        container_credentials_any_host="enabled (plain-http credential fetches to any host)" ;;
-      *)
-        container_credentials_any_host="set, not in effect (no plain-http AWS_CONTAINER_CREDENTIALS_FULL_URI)" ;;
-    esac
+    container_credentials_any_host="set, not in effect (no plain-http full URI to a host outside the allowed list is in use)"
+    full_uri_lower="$(printf '%s' "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" | tr '[:upper:]' '[:lower:]')"
+    if [ -z "${AWS_CONTAINER_CREDENTIALS_RELATIVE_URI+x}" ] \
+      && [ -z "${AWS_WEB_IDENTITY_TOKEN_FILE+x}" ] \
+      && ! { { [ -n "${AWS_ACCESS_KEY_ID:-}" ] || [ -n "${AWS_ACCESS_KEY_ID_FILE:-}" ]; } \
+             && { [ -n "${AWS_SECRET_ACCESS_KEY:-}" ] || [ -n "${AWS_SECRET_ACCESS_KEY_FILE:-}" ]; }; }; then
+      case "${full_uri_lower}" in
+        http://localhost | http://localhost[:/?]* | http://127.* | "http://[::1]"* \
+          | http://169.254.170.2 | http://169.254.170.2[:/?]* \
+          | http://169.254.170.23 | http://169.254.170.23[:/?]* | "http://[fd00:ec2::23]"*) ;;
+        http://*)
+          container_credentials_any_host="enabled (plain-http credential fetches to any host)" ;;
+      esac
+    fi
     ;;
 esac
 

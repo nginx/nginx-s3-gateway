@@ -162,6 +162,24 @@ assertValidationAnnounces() {
     "${description}" "${expected_fragment}" "$@"
 }
 
+# Accepts like assertValidationAccepts and additionally requires a fragment
+# to be absent, e.g. a warning that must not fire for this configuration.
+# assertValidationAcceptsWithout <description> <forbidden_fragment> [extra docker run args...]
+assertValidationAcceptsWithout() {
+  local description=$1
+  local forbidden_fragment=$2
+  shift 2
+
+  _assertValidationAccepted "Entrypoint validation must accept ${description}" \
+    "${description}" "" "$@"
+  if grep -qF "${forbidden_fragment}" <<< "${_accepted_output}"; then
+    failCase "FAIL: expected the output NOT to contain [${forbidden_fragment}] for ${description} but got:" \
+      "${_accepted_output}"
+  fi
+}
+
+# Leaves the combined output in ${_accepted_output} for callers that check
+# more than the expected fragment.
 # _assertValidationAccepted <progress_message> <description> <expected_fragment> [extra docker run args...]
 _assertValidationAccepted() {
   local progress_message=$1
@@ -180,6 +198,7 @@ _assertValidationAccepted() {
     failCase "FAIL: expected the output to contain [${expected_fragment}] for ${description} but got:" \
       "${output}"
   fi
+  _accepted_output=${output}
 }
 
 # assertValidationRejects <description> <expected_error_fragment> [extra docker run args...]

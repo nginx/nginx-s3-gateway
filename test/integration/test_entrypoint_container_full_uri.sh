@@ -69,9 +69,12 @@ for uri in \
 done
 
 # NGINX ends the host only at ':', '/' or '?', so a '#' after an allowed
-# address would make it look up a DNS name under example.com. These, and
-# userinfo before the host, fail the URI pattern, with or without the opt-out.
+# address would make it look up a DNS name under example.com. These, userinfo
+# before the host, a bracketed IPv4 address (ngx.fetch refuses it) and
+# non-ASCII characters fail the URI pattern, with or without the opt-out.
 for uri in \
+    "http://[127.0.0.1]:8080/creds" \
+    $'http://127.0.0.1/creds\xe2\x80\xa8' \
     "ftp://127.0.0.1/creds" \
     "http://127.0.0.1#.example.com/creds" \
     "http://169.254.170.2#.example.com:80/creds" \
@@ -95,6 +98,14 @@ assertValidationAnnounces "an emulator full URI with CONTAINER_CREDENTIALS_ALLOW
   "WARNING: CONTAINER_CREDENTIALS_ALLOW_ANY_HOST is true" \
   -e AWS_SIGS_VERSION=4 \
   -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}" \
+  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
+
+# The warning names a host the check would have refused; an allowed host
+# needs no opt-out, so it gets no warning.
+assertValidationAcceptsWithout "an allowed host with CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true, without a warning" \
+  "WARNING: CONTAINER_CREDENTIALS_ALLOW_ANY_HOST" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://169.254.170.23/v1/credentials \
   -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
 
 assertValidationRejects "an emulator full URI with CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=false" \
@@ -159,8 +170,9 @@ assertValidationRejects "a deprecated S3_ACCESS_KEY_ID inside an ECS task" \
   -e AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/credentials \
   -e S3_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
 
-# The settings banner reports the opt-out as in effect only for a plain-http
-# full URI.
+# The settings banner reports the opt-out as in effect only when the full URI
+# is the credential source and is a plain-http URI to a host the check would
+# refuse.
 assertBannerContains "the opt-out in effect for a plain-http full URI" \
   "Container Credentials From Any Host: enabled" \
   -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}" \
@@ -169,6 +181,24 @@ assertBannerContains "the opt-out in effect for a plain-http full URI" \
 assertBannerContains "the opt-out set without a plain-http full URI" \
   "Container Credentials From Any Host: set, not in effect" \
   -e AWS_CONTAINER_CREDENTIALS_FULL_URI=https://creds.example.com/v1/credentials \
+  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
+
+assertBannerContains "the opt-out set with an allowed plain-http host" \
+  "Container Credentials From Any Host: set, not in effect" \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://localhost:2016/2016-11-01/credentialprovider/ \
+  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
+
+assertBannerContains "the opt-out set while an ECS relative URI wins" \
+  "Container Credentials From Any Host: set, not in effect" \
+  -e AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/credentials \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}" \
+  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
+
+assertBannerContains "the opt-out set while static credentials win" \
+  "Container Credentials From Any Host: set, not in effect" \
+  -e AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE \
+  -e AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}" \
   -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
 
 assertBannerContains "the opt-out off by default" \
