@@ -2094,6 +2094,8 @@ function testResolveContainerCredentialsUriChecks() {
     const allowed = [
         'https://creds.example.com/v1/credentials',
         'HTTPS://172.18.0.2:4566/creds',
+        /* Container and compose service names may contain '_'. */
+        'https://local_emulator:4566/creds',
         'http://127.0.0.1/creds',
         'http://127.1.2.3:9000',
         'http://127.255.255.254?x=1',
@@ -2142,6 +2144,11 @@ function testResolveContainerCredentialsUriChecks() {
         /* ngx.fetch refuses a bracketed IPv4 address. */
         'http://[127.0.0.1]:8080/creds',
         'http://[169.254.170.2]/creds',
+        /* NGINX's URL parser refuses '?' straight after a bracketed literal. */
+        'http://[::1]?x=1',
+        'http://[::1]:9000?x=1',
+        /* Over http without the opt-out, '_' names are still refused. */
+        'http://local_emulator:4566/creds',
     ];
     try {
         allowed.forEach(function(uri) {
@@ -2331,6 +2338,11 @@ async function testContainerFullUriAllowAnyHost() {
             throw 'CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true must allow an emulator full URI.\n' +
                 `Actual:   [${recorded.url} ${recorded.authorization}]\n` +
                 `Expected: [${CONTAINER_CREDS_EMULATOR_URI} A_PLAIN_TOKEN]`;
+        }
+        /* An emulator reached by a compose service name with '_'. */
+        const serviceUri = 'http://local_emulator:4566/v2/credentials/example';
+        if (awscred._resolveContainerCredentialsUri(serviceUri).uri !== serviceUri) {
+            throw 'CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true must allow a service name with an underscore';
         }
     } finally {
         clearProviderEnv();

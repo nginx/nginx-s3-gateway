@@ -74,6 +74,8 @@ done
 # non-ASCII characters fail the URI pattern, with or without the opt-out.
 for uri in \
     "http://[127.0.0.1]:8080/creds" \
+    "http://[::1]?x=1" \
+    "http://[::1]:8080?x=1" \
     $'http://127.0.0.1/creds\xe2\x80\xa8' \
     "ftp://127.0.0.1/creds" \
     "http://127.0.0.1#.example.com/creds" \
@@ -98,6 +100,13 @@ assertValidationAnnounces "an emulator full URI with CONTAINER_CREDENTIALS_ALLOW
   "WARNING: CONTAINER_CREDENTIALS_ALLOW_ANY_HOST is true" \
   -e AWS_SIGS_VERSION=4 \
   -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}" \
+  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
+
+# Compose service names may contain '_'.
+assertValidationAnnounces "an emulator service name with an underscore and CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true" \
+  "WARNING: CONTAINER_CREDENTIALS_ALLOW_ANY_HOST is true - fetching container credentials from local_emulator" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://local_emulator:4566/v2/credentials/example \
   -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
 
 # The warning names a host the check would have refused; an allowed host
@@ -169,6 +178,18 @@ assertValidationRejects "a deprecated S3_ACCESS_KEY_ID inside an ECS task" \
   -e AWS_SIGS_VERSION=4 \
   -e AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/credentials \
   -e S3_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
+
+assertValidationRejects "a deprecated S3_SECRET_KEY inside an ECS task" \
+  "Deprecated the S3_SECRET_KEY" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/credentials \
+  -e S3_SECRET_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
+
+assertValidationRejects "AWS_SECRET_KEY with a full URI" \
+  "AWS_SECRET_KEY is not a valid setting" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://169.254.170.23/v1/credentials \
+  -e AWS_SECRET_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
 
 # The settings banner reports the opt-out as in effect only when the full URI
 # is the credential source and is a plain-http URI to a host the check would
