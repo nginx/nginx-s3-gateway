@@ -1165,6 +1165,10 @@ names up in DNS and does not read `/etc/hosts`. Other host names are refused ove
 through `DNS_RESOLVERS`, which must answer for it. The container refuses to start with a full URI that breaks these
 rules.
 
+The endpoint must return `AccessKeyId`, `SecretAccessKey`, `Token` and an RFC 3339 `Expiration` with a time zone,
+such as `2026-01-01T00:00:00Z` or `2026-01-01T00:00:00+00:00`. A response missing any of them, or an `Expiration`
+without a zone, fails the credential fetch.
+
 A gateway container on a Greengrass core device must use the host network (for example `docker run --network host`),
 because the token exchange service listens on the device's own loopback; on a bridge network `127.0.0.1` is the
 container's loopback and every credential fetch fails.

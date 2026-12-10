@@ -77,8 +77,8 @@ const CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS = [
 /**
  * A full URI the gateway accepts: scheme, then a host made only of letters,
  * digits, dots, dashes and underscores (container and compose service names
- * may contain '_') or a bracketed IPv6 literal (which must contain a colon:
- * ngx.fetch refuses a bracketed IPv4 address), then an optional port, then
+ * may contain '_') or a bracketed IPv6 literal (which must contain two
+ * colons: ngx.fetch refuses a bracketed IPv4 address and forms such as '[:]'), then an optional port, then
  * '/', '?' or the end. _resolveContainerCredentialsUri also refuses '?'
  * right after a bracketed IPv6 literal or its port, which NGINX's URL parser
  * does not accept. The narrow host grammar keeps the host that the
@@ -89,7 +89,7 @@ const CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS = [
  * @type {RegExp}
  */
 const CONTAINER_CREDENTIALS_URI_PATTERN =
-    /^(https?):\/\/(\[[0-9a-f.]*:[0-9a-f:.]*\]|[a-z0-9._-]+)(?::([0-9]{1,5}))?([/?].*)?$/i;
+    /^(https?):\/\/(\[[0-9a-f.]*:[0-9a-f.]*:[0-9a-f:.]*\]|[a-z0-9._-]+)(?::([0-9]{1,5}))?([/?].*)?$/i;
 
 /**
  * An IPv4 address in 127.0.0.0/8, each octet 0-255 without leading zeros.

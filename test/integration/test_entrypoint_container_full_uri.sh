@@ -74,6 +74,7 @@ done
 # non-ASCII characters fail the URI pattern, with or without the opt-out.
 for uri in \
     "http://[127.0.0.1]:8080/creds" \
+    "https://[:]/creds" \
     "http://[::1]?x=1" \
     "http://[::1]:8080?x=1" \
     $'http://127.0.0.1/creds\xe2\x80\xa8' \
@@ -177,6 +178,12 @@ assertValidationAnnounces "a full URI with a pod identity token file" \
   -e AWS_SIGS_VERSION=4 \
   -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://169.254.170.23/v1/credentials \
   -e AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE=/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token
+
+assertValidationAnnounces "a token file with a full URI that is not the EKS agent" \
+  "${full_uri_announcement}" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=https://credentials.example.com/v1 \
+  -e AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE=/var/run/secrets/token
 
 assertValidationAnnounces "a pod identity token file without a full URI alongside a session token" \
   "Running inside EKS with EKS pod identity" \

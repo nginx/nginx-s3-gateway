@@ -2144,6 +2144,8 @@ function testResolveContainerCredentialsUriChecks() {
         /* ngx.fetch refuses a bracketed IPv4 address. */
         'http://[127.0.0.1]:8080/creds',
         'http://[169.254.170.2]/creds',
+        'https://[:]/creds',
+        'https://[1.2.3.4:]/creds',
         /* NGINX's URL parser refuses '?' straight after a bracketed literal. */
         'http://[::1]?x=1',
         'http://[::1]:9000?x=1',
