@@ -975,7 +975,7 @@ async function _fetchContainerFullUriCredentials() {
         headers['Host'] = target.host;
     }
     const token = _readContainerAuthorizationToken();
-    if (token !== undefined) {
+    if (token) {
         headers['Authorization'] = token;
     }
     let resp = await ngx.fetch(target.uri, {
