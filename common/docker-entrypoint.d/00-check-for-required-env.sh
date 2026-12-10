@@ -216,7 +216,8 @@ elif [[ -v AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ]]; then
 # neither temporary source credentials nor an IMDS-capable host skips the
 # requirement.
 # See https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html
-elif [ "${assume_role_selected}" = 1 ] && [[ ! -v AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ]] && [ -z "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ]; then
+elif [ "${assume_role_selected}" = 1 ] && [[ ! -v AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ]] \
+  && { [ -z "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] || [[ -v AWS_WEB_IDENTITY_TOKEN_FILE ]]; }; then
   echo "AWS_ROLE_ARN selects STS AssumeRole mode, but the static credentials that must sign the AssumeRole request are missing - add them or remove AWS_ROLE_ARN"
   requireStaticCredential "AWS_ACCESS_KEY_ID"
   requireStaticCredential "AWS_SECRET_ACCESS_KEY"

@@ -73,6 +73,11 @@ If you are using [AWS instance profile credentials](https://docs.aws.amazon.com/
 you will need to omit the `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` variables from
 the configuration.
 
+In the container images, the deprecated names `S3_ACCESS_KEY_ID`, `S3_SECRET_KEY`, `AWS_SECRET_KEY` and
+`S3_SESSION_TOKEN` fail startup in every credential mode, including ECS, IMDS, web identity and EKS Pod
+Identity. Rename them to `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, or remove
+them.
+
 When `S3_SERVER_PROTO=https`, the gateway verifies the S3 origin certificate by default using
 `S3_TRUSTED_CERT_PATH`. Public AWS endpoints work with the default system CA bundle. For a
 private or self-signed S3-compatible endpoint, mount the appropriate CA bundle into the

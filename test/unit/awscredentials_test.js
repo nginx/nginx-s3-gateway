@@ -2460,6 +2460,26 @@ async function testContainerEmptyTokenFileFallsBackToPlainToken() {
     }
 }
 
+async function testContainerBlankTokenFileSendsNoAuthorization() {
+    printHeader('testContainerBlankTokenFileSendsNoAuthorization');
+    clearProviderEnv();
+    const tokenFile = tempFilePath('full-uri-blank-token-unit-test', '');
+    fs.writeFileSync(tokenFile, ' \n');
+    process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] = CONTAINER_CREDS_FULL_URI;
+    process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE'] = tokenFile;
+
+    try {
+        const recorded = await fetchWithRecordingMock();
+        if (recorded.url !== CONTAINER_CREDS_FULL_URI || recorded.authorization !== undefined) {
+            throw 'A blank token file must not send an Authorization header.\n' +
+                `Actual: [${recorded.url} ${recorded.authorization}]`;
+        }
+    } finally {
+        clearProviderEnv();
+        removeIfExists(tokenFile);
+    }
+}
+
 async function test() {
     await testEc2CredentialRetrieval();
     await testEcsCredentialRetrieval();
@@ -2491,6 +2511,7 @@ async function test() {
     testResolveContainerCredentialsUriTarget();
     await testContainerFullUriLocalhostFetchesLoopback();
     await testContainerEmptyTokenFileFallsBackToPlainToken();
+    await testContainerBlankTokenFileSendsNoAuthorization();
     await testEc2CredentialRetrievalNon200Response();
     await testEc2CredentialRetrievalIMDSv1Fallback();
     await testEc2CredentialRetrievalIMDSv1FallbackOnTokenError();

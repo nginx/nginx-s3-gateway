@@ -149,6 +149,13 @@ assertValidationRejects "a stray role ARN with an empty full URI" \
   -e AWS_CONTAINER_CREDENTIALS_FULL_URI= \
   -e AWS_ROLE_ARN="${test_role_arn}"
 
+assertValidationRejects "a stray role ARN with a full URI and an empty web identity token file" \
+  "Required AWS_ACCESS_KEY_ID (or AWS_ACCESS_KEY_ID_FILE) environment variable missing" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://169.254.170.23/v1/credentials \
+  -e AWS_WEB_IDENTITY_TOKEN_FILE= \
+  -e AWS_ROLE_ARN="${test_role_arn}"
+
 # The full-URI mode must be announced ahead of the session-token branch (and
 # the IMDS probe after it), which would otherwise name a provider njs does
 # not use.
