@@ -1112,6 +1112,10 @@ using [Pod Identities](https://docs.aws.amazon.com/eks/latest/userguide/pod-iden
     using the EKS Pod Identity Agent.
 - Requires `AWS_SIGS_VERSION=4`: pod identity credentials always include a session token, which v2 signatures cannot
   cover; the container refuses to start otherwise.
+- Any other credentials endpoint works the same way: the gateway fetches `AWS_CONTAINER_CREDENTIALS_FULL_URI`, sending
+  the contents of `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` or else `AWS_CONTAINER_AUTHORIZATION_TOKEN` as the
+  `Authorization` header, as the [AWS SDKs do](https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html).
+  `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` wins when both are set.
 
 The minimal set of resources to deploy is the same than for
 [Running on EKS with IAM roles for service accounts](#running-on-eks-with-iam-roles-for-service-accounts), except
