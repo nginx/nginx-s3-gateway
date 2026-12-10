@@ -231,7 +231,7 @@ elif [ "${assume_role_selected}" = 1 ] && [[ ! -v AWS_CONTAINER_AUTHORIZATION_TO
 elif [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] \
   && [ "${static_credentials_configured}" = 0 ] \
   && [[ ! -v AWS_WEB_IDENTITY_TOKEN_FILE ]]; then
-  if [[ -v AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ]]; then
+  if [ -n "${AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE:-}" ]; then
     echo "Running inside EKS with EKS pod identity"
   else
     echo "Using container credentials from AWS_CONTAINER_CREDENTIALS_FULL_URI"

@@ -149,6 +149,12 @@ assertValidationRejects "a stray role ARN with an empty full URI" \
   -e AWS_CONTAINER_CREDENTIALS_FULL_URI= \
   -e AWS_ROLE_ARN="${test_role_arn}"
 
+assertValidationAnnounces "a full URI with an empty token file variable" \
+  "${full_uri_announcement}" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://169.254.170.23/v1/credentials \
+  -e AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE=
+
 assertValidationRejects "a stray role ARN with a full URI and an empty web identity token file" \
   "Required AWS_ACCESS_KEY_ID (or AWS_ACCESS_KEY_ID_FILE) environment variable missing" \
   -e AWS_SIGS_VERSION=4 \

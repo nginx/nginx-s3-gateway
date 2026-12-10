@@ -193,7 +193,7 @@ gateway configurations, including HTTPS origins with TLS verification and a
 CORS-enabled phase. New
 shell scripts under `test/` and `test/integration/` are picked up by
 `make lint` automatically and must pass `shellcheck --severity=warning`.
-Six of the eight `test_entrypoint_*.sh` scripts source
+Nine of the eleven `test_entrypoint_*.sh` scripts source
 `test/integration/entrypoint_test_lib.sh` for the shared `docker run` wrapper and
 the validation and banner assertions; the baseline container environment lives
 there, so a newly required gateway variable is added in one place. The other two
