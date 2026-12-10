@@ -65,8 +65,8 @@ const EKS_POD_IDENTITY_AGENT_CREDENTIALS_ENDPOINT = 'http://169.254.170.23/v1/cr
  * http: IPv6 loopback and the ECS and EKS container credential addresses.
  * Addresses in 127.0.0.0/8 are matched separately, and 'localhost' is fetched
  * from 127.0.0.1 (see _resolveContainerCredentialsUri). Together these are
- * the hosts botocore's ContainerMetadataFetcher and the JavaScript SDK's
- * checkUrl allow. Other host names are refused: NGINX resolves them through
+ * the standard spellings of the hosts botocore's ContainerMetadataFetcher and
+ * the JavaScript SDK's checkUrl allow. Other host names are refused: NGINX resolves them through
  * DNS, not /etc/hosts, so nothing keeps the answer on loopback.
  * @type {string[]}
  */
@@ -906,7 +906,7 @@ const RFC3339_TIMESTAMP_PATTERN =
 
 /**
  * Parse an RFC 3339 timestamp strictly. The field rules match the AWS SDK for
- * JavaScript's container credentials parser, which accepts only 'Z'; a
+ * JavaScript's fromHttp container credentials parser, which accepts only 'Z'; a
  * numeric offset is accepted too, as the Java, Python and Go SDKs do. njs's
  * Date.parse is no substitute: it returns NaN for a numeric offset such as
  * '+00:00' and accepts out-of-range fields such as '2099-13-45T99:00:00Z'.

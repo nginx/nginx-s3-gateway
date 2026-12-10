@@ -457,15 +457,15 @@ esac
 # same check as _resolveContainerCredentialsUri in awscredentials.js. The
 # URI must hold only visible ASCII characters and be http or https with a
 # host of letters, digits, dots, dashes and underscores or a bracketed IPv6
-# literal (with a colon: ngx.fetch refuses a bracketed IPv4 address), then an
+# literal (with two colons: ngx.fetch refuses a bracketed IPv4 address), then an
 # optional port, then '/', '?' or the end ('?' not straight after a bracketed
 # literal or its port, which NGINX's URL parser refuses). NGINX ends the host
 # only at ':', '/' or '?', so a looser pattern would let
 # 'http://127.0.0.1#.example.com/' pass as 127.0.0.1 while NGINX looks up
 # '127.0.0.1#.example.com' in DNS. https is then allowed to any host, and
 # plain http only to localhost, 127.0.0.0/8, [::1], 169.254.170.2,
-# 169.254.170.23 or [fd00:ec2::23] - the hosts botocore and the JavaScript
-# SDK allow. njs fetches localhost from 127.0.0.1, because NGINX would look
+# 169.254.170.23 or [fd00:ec2::23] - the standard spellings of the hosts
+# botocore and the JavaScript SDK allow. njs fetches localhost from 127.0.0.1, because NGINX would look
 # the name up in DNS rather than /etc/hosts; other host names are refused
 # over http for that reason. A port must be 1-65535.
 # CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true lifts the host check (not the URI
