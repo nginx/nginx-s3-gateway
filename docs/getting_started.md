@@ -1144,11 +1144,12 @@ A token containing CR or LF is rejected. `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI
 `AWS_WEB_IDENTITY_TOKEN_FILE` take precedence over the full URI.
 
 The full URI must be an `http` or `https` URL whose host is a DNS name or an IP address (IPv6 in brackets), with an
-optional port. An `https` URL may name any host. A plain `http` URL may name only `127.0.0.0/8`, `[::1]`,
-`169.254.170.2`, `169.254.170.23` or `[fd00:ec2::23]`: the addresses the AWS SDKs allow (see botocore's
-`ContainerMetadataFetcher`). Host names, `localhost` included, are refused over `http`, because the NGINX resolver
-(see `DNS_RESOLVERS`) looks them up in DNS and does not read `/etc/hosts`. The container refuses to start with a full
-URI that breaks these rules.
+optional port from 1 to 65535. An `https` URL may name any host. A plain `http` URL may name only `localhost`,
+`127.0.0.0/8`, `[::1]`, `169.254.170.2`, `169.254.170.23` or `[fd00:ec2::23]`, the hosts botocore and the AWS SDK for
+JavaScript allow. The gateway fetches `localhost`, which the AWS IoT Greengrass token exchange service uses, from
+`127.0.0.1` with the original `Host` header: the NGINX resolver (see `DNS_RESOLVERS`) looks host names up in DNS and
+does not read `/etc/hosts`. Other host names are refused over `http` for the same reason. The container refuses to
+start with a full URI that breaks these rules.
 
 Local AWS emulators often serve container credentials from their own container address over plain `http`. To use
 one, set `CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true`. The container then logs a warning at startup, and the settings
@@ -1158,7 +1159,9 @@ the network in clear text.
 Notes:
 
 - Requires `AWS_SIGS_VERSION=4`, because these credentials always include a session token.
-- An `https` endpoint with a private certificate authority needs `JS_TRUSTED_CERT_PATH`.
+- An `https` endpoint needs `JS_TRUSTED_CERT_PATH`, even with a public certificate: without it, NGINX has no
+  trusted certificate authorities for credential fetches and the TLS handshake fails. For a public endpoint, set it
+  to `/etc/ssl/certs/ca-certificates.crt`.
 - The gateway makes one request per refresh, with no retries, and waits up to the NGINX `js_fetch_timeout` default
   of 60 seconds. As with the other credential providers, cached credentials keep being served while a refresh fails,
   until they expire.

@@ -63,11 +63,11 @@ const EKS_POD_IDENTITY_AGENT_CREDENTIALS_ENDPOINT = 'http://169.254.170.23/v1/cr
 /**
  * IP literals that AWS_CONTAINER_CREDENTIALS_FULL_URI may name over plain
  * http: IPv6 loopback and the ECS and EKS container credential addresses.
- * Addresses in 127.0.0.0/8 are matched separately. These are the addresses
- * the AWS SDKs allow (for example botocore's ContainerMetadataFetcher and the
- * JavaScript SDK's checkUrl). Host names, 'localhost' included, are not
- * allowed: NGINX resolves them through DNS, not /etc/hosts, so nothing keeps
- * the answer on loopback.
+ * Addresses in 127.0.0.0/8 are matched separately, and 'localhost' is fetched
+ * from 127.0.0.1 (see _resolveContainerCredentialsUri). Together these are
+ * the hosts botocore's ContainerMetadataFetcher and the JavaScript SDK's
+ * checkUrl allow. Other host names are refused: NGINX resolves them through
+ * DNS, not /etc/hosts, so nothing keeps the answer on loopback.
  * @type {string[]}
  */
 const CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS = [
@@ -85,7 +85,7 @@ const CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS = [
  * @type {RegExp}
  */
 const CONTAINER_CREDENTIALS_URI_PATTERN =
-    /^(https?):\/\/(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::[0-9]{1,5})?(?:[/?].*)?$/i;
+    /^(https?):\/\/(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?([/?].*)?$/i;
 
 /**
  * An IPv4 address in 127.0.0.0/8, each octet 0-255 without leading zeros.
@@ -808,37 +808,53 @@ async function _fetchEC2RoleCredentials(r) {
 }
 
 /**
- * Check that a container credentials full URI may be fetched. The URI must
- * match CONTAINER_CREDENTIALS_URI_PATTERN and contain no whitespace or
- * control characters. https is then allowed to any host. Plain http is
- * allowed only to 127.0.0.0/8 or CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS, so
- * the authorization token and the returned credentials never cross the
- * network in clear text. CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true lifts the
- * host check, but not the URI pattern, for local AWS emulators that serve
- * container credentials from their own address over http.
+ * Check a container credentials full URI and work out how to fetch it. The
+ * URI must match CONTAINER_CREDENTIALS_URI_PATTERN, use a port from 1 to
+ * 65535 if it names one, and contain no whitespace or control characters.
+ * https is then allowed to any host. Plain http is allowed only to
+ * 127.0.0.0/8, CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS or 'localhost', so the
+ * authorization token and the returned credentials never cross the network
+ * in clear text. CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true lifts the host
+ * check, but not the URI checks, for local AWS emulators that serve container
+ * credentials from their own address over http.
+ *
+ * A plain-http 'localhost' (the AWS IoT Greengrass token exchange service
+ * hands out http://localhost:<port>/...) is fetched from 127.0.0.1 with the
+ * original Host header, because the NGINX resolver would look the name up in
+ * DNS. Any fragment is dropped, as HTTP clients do.
  *
  * @param uri {string} value of AWS_CONTAINER_CREDENTIALS_FULL_URI
+ * @returns {{uri: string, host: (string|undefined)}} URL to fetch, and the Host header to send when it differs from that URL's host
  * @throws {Error} when the URI is malformed or the host is not allowed
  * @private
  */
-function _validateContainerCredentialsUri(uri) {
+function _resolveContainerCredentialsUri(uri) {
     const match = /[\x00-\x20\x7f]/.test(uri) ? null : CONTAINER_CREDENTIALS_URI_PATTERN.exec(uri);
-    if (!match) {
+    const port = match && match[3] !== undefined ? parseInt(match[3], 10) : null;
+    if (!match || (port !== null && (port < 1 || port > 65535))) {
         throw new Error('AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL ' +
-            'whose host is a DNS name or an IP address');
+            'whose host is a DNS name or an IP address, with a port from 1 to 65535');
     }
-    if (match[1].toLowerCase() === 'https' ||
-        utils.parseBoolean(process.env['CONTAINER_CREDENTIALS_ALLOW_ANY_HOST'])) {
-        return;
-    }
+    const scheme = match[1].toLowerCase();
     const host = match[2].replace(/^\[|\]$/g, '').toLowerCase();
+    const portSuffix = port !== null ? `:${match[3]}` : '';
+    const rest = (match[4] || '').split('#')[0];
+    if (scheme === 'http' && host === 'localhost') {
+        return {uri: `http://127.0.0.1${portSuffix}${rest}`, host: `${match[2]}${portSuffix}`};
+    }
+    const result = {uri: `${match[1]}://${match[2]}${portSuffix}${rest}`, host: undefined};
+    if (scheme === 'https' ||
+        utils.parseBoolean(process.env['CONTAINER_CREDENTIALS_ALLOW_ANY_HOST'])) {
+        return result;
+    }
     if (CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS.indexOf(host) !== -1 ||
         IPV4_LOOPBACK_PATTERN.test(host)) {
-        return;
+        return result;
     }
     throw new Error(`AWS_CONTAINER_CREDENTIALS_FULL_URI host ${host} is not allowed over http: ` +
-        'use https, a 127.0.0.0/8 or [::1] loopback address, 169.254.170.2, 169.254.170.23 or ' +
-        '[fd00:ec2::23], or set CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true for a local emulator');
+        'use https, localhost, a 127.0.0.0/8 or [::1] loopback address, 169.254.170.2, ' +
+        '169.254.170.23 or [fd00:ec2::23], or set CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true ' +
+        'for a local emulator');
 }
 
 /**
@@ -854,7 +870,9 @@ function _validateContainerCredentialsUri(uri) {
 function _readContainerAuthorizationToken() {
     let token;
     let source;
-    if (utils.areAllEnvVarsSet('AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE')) {
+    /* The array form of areAllEnvVarsSet treats a set-but-empty value as
+       unset, so an empty token file variable falls back to the plain token. */
+    if (utils.areAllEnvVarsSet(['AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE'])) {
         /* Trim the token so a trailing newline in a hand-created token file does
            not produce an invalid Authorization header value; tokens themselves
            never contain whitespace. */
@@ -884,14 +902,17 @@ function _readContainerAuthorizationToken() {
  * @private
  */
 async function _fetchContainerFullUriCredentials() {
-    const uri = process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] || EKS_POD_IDENTITY_AGENT_CREDENTIALS_ENDPOINT;
-    _validateContainerCredentialsUri(uri);
+    const target = _resolveContainerCredentialsUri(
+        process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] || EKS_POD_IDENTITY_AGENT_CREDENTIALS_ENDPOINT);
     const headers = {};
+    if (target.host !== undefined) {
+        headers['Host'] = target.host;
+    }
     const token = _readContainerAuthorizationToken();
     if (token !== undefined) {
         headers['Authorization'] = token;
     }
-    let resp = await ngx.fetch(uri, {
+    let resp = await ngx.fetch(target.uri, {
         headers: headers,
     });
     _checkResponseOk(resp, 'container credentials endpoint');
@@ -1206,5 +1227,5 @@ export default {
     _readStaticCredentials,
     _returnCredentialFetchFailure,
     _tryAcquireCredentialRefreshLock,
-    _validateContainerCredentialsUri
+    _resolveContainerCredentialsUri
 }
