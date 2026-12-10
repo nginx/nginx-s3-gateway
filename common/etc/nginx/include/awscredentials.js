@@ -893,6 +893,57 @@ function _readContainerAuthorizationToken() {
 }
 
 /**
+ * An RFC 3339 timestamp: date, 'T', time, optional fraction, then 'Z' or a
+ * numeric offset.
+ * @type {RegExp}
+ */
+const RFC3339_TIMESTAMP_PATTERN =
+    /^([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt]([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]+)?(?:[Zz]|([+-])([0-9]{2}):([0-9]{2}))$/;
+
+/**
+ * Parse an RFC 3339 timestamp strictly, as the AWS SDK for JavaScript does
+ * for container credentials. njs's Date.parse is no substitute: it returns
+ * NaN for a numeric offset such as '+00:00' and accepts out-of-range fields
+ * such as '2099-13-45T99:00:00Z'.
+ *
+ * @param value {string} timestamp to parse
+ * @returns {number} milliseconds since the epoch, or NaN when the value is
+ *     not a valid RFC 3339 timestamp
+ * @private
+ */
+function _parseRfc3339Timestamp(value) {
+    const match = RFC3339_TIMESTAMP_PATTERN.exec(value);
+    if (!match) {
+        return NaN;
+    }
+    const year = parseInt(match[1], 10);
+    const month = parseInt(match[2], 10);
+    const day = parseInt(match[3], 10);
+    const hour = parseInt(match[4], 10);
+    const minute = parseInt(match[5], 10);
+    const second = parseInt(match[6], 10);
+    /* Day 0 of the next month is the last day of this one. */
+    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    if (month < 1 || month > 12 || day < 1 || day > daysInMonth ||
+        hour > 23 || minute > 59 || second > 60) {
+        return NaN;
+    }
+    let offsetMinutes = 0;
+    if (match[8] !== undefined) {
+        const offsetHours = parseInt(match[9], 10);
+        const offsetMins = parseInt(match[10], 10);
+        if (offsetHours > 23 || offsetMins > 59) {
+            return NaN;
+        }
+        offsetMinutes = (offsetHours * 60 + offsetMins) * (match[8] === '-' ? -1 : 1);
+    }
+    const fractionMs = match[7] !== undefined ?
+        Math.floor(parseFloat('0' + match[7]) * 1000) : 0;
+    return Date.UTC(year, month - 1, day, hour, minute, second, fractionMs) -
+        offsetMinutes * 60000;
+}
+
+/**
  * Get the credentials needed to generate AWS signatures from the endpoint
  * named by AWS_CONTAINER_CREDENTIALS_FULL_URI, or from the EKS Pod Identity
  * Agent when it names none. The Authorization header comes from
@@ -920,19 +971,23 @@ async function _fetchContainerFullUriCredentials() {
     _checkResponseOk(resp, 'container credentials endpoint');
     const creds = await resp.json();
     /* The full URI can name any endpoint, so check the fields before the
-       credentials are cached: an empty field would fail every S3 request as
-       an opaque 403, and a missing or unparseable Expiration would parse as
-       NaN and defeat the refresh check. The body is not included in the
-       message, because a wrong-but-2xx response could still contain
-       credential material. */
+       credentials are cached: an empty field, or one with whitespace or
+       control characters, would fail every S3 request as an opaque 403, and
+       an Expiration that does not parse would defeat the refresh check. The
+       body is not included in the message, because a wrong-but-2xx response
+       could still contain credential material. */
     const fields = ['AccessKeyId', 'SecretAccessKey', 'Token', 'Expiration'];
     for (let i = 0; i < fields.length; i++) {
         const value = creds ? creds[fields[i]] : undefined;
         if (typeof value !== 'string' || value === '') {
             throw `container credentials endpoint response is missing ${fields[i]}`;
         }
+        if (/[^\x21-\x7e]/.test(value)) {
+            throw `container credentials endpoint response has an invalid ${fields[i]}`;
+        }
     }
-    if (isNaN(Date.parse(creds.Expiration))) {
+    const expirationMs = _parseRfc3339Timestamp(creds.Expiration);
+    if (isNaN(expirationMs)) {
         throw 'container credentials endpoint response has an invalid Expiration';
     }
 
@@ -940,7 +995,7 @@ async function _fetchContainerFullUriCredentials() {
         accessKeyId: creds.AccessKeyId,
         secretAccessKey: creds.SecretAccessKey,
         sessionToken: creds.Token,
-        expiration: creds.Expiration,
+        expiration: new Date(expirationMs).toISOString(),
     };
 }
 /**
@@ -1245,5 +1300,6 @@ export default {
     _readStaticCredentials,
     _returnCredentialFetchFailure,
     _tryAcquireCredentialRefreshLock,
-    _resolveContainerCredentialsUri
+    _resolveContainerCredentialsUri,
+    _parseRfc3339Timestamp
 }

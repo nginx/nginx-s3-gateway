@@ -2223,6 +2223,11 @@ async function testContainerFullUriIncompleteResponseIsRejected() {
         Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {Token: 42}),
         Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {Expiration: undefined}),
         Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {Expiration: 'not a date'}),
+        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {Expiration: '2099-13-45T99:00:00Z'}),
+        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {Expiration: 'Tue, 01 Jan 2099 00:00:00 GMT'}),
+        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {Expiration: '+275760-09-13T00:00:00.000Z'}),
+        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {AccessKeyId: 'AN_ACCESS\nKEY_ID'}),
+        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {Token: 'A SECURITY TOKEN'}),
     ];
 
     try {
@@ -2241,6 +2246,66 @@ async function testContainerFullUriIncompleteResponseIsRejected() {
                 throw `Expected an incomplete response (case ${i}) to fail with 500, got: ` +
                     state.returnedCode;
             }
+        }
+    } finally {
+        clearProviderEnv();
+    }
+}
+
+function testParseRfc3339Timestamp() {
+    printHeader('testParseRfc3339Timestamp');
+    const valid = {
+        '2026-12-10T19:00:00Z': '2026-12-10T19:00:00.000Z',
+        '2026-12-10T19:00:00.123Z': '2026-12-10T19:00:00.123Z',
+        '2026-12-10T19:00:00+00:00': '2026-12-10T19:00:00.000Z',
+        '2026-12-10T14:00:00-05:00': '2026-12-10T19:00:00.000Z',
+        '2026-12-11T00:30:00.5+05:30': '2026-12-10T19:00:00.500Z',
+        '2026-12-10t19:00:00z': '2026-12-10T19:00:00.000Z',
+        '2024-02-29T00:00:00Z': '2024-02-29T00:00:00.000Z',
+    };
+    const invalid = [
+        '', '2026-12-10', '2026-12-10 19:00:00Z', '2026-12-10T19:00:00',
+        '2023-02-29T00:00:00Z', '2026-13-01T00:00:00Z', '2026-12-10T24:00:00Z',
+        '2026-12-10T19:00:00+24:00', '+275760-09-13T00:00:00.000Z',
+        'Tue, 01 Jan 2099 00:00:00 GMT', '2026-12-10T19:00:00Z ',
+    ];
+    Object.keys(valid).forEach(function(value) {
+        const ms = awscred._parseRfc3339Timestamp(value);
+        const actual = isNaN(ms) ? 'NaN' : new Date(ms).toISOString();
+        if (actual !== valid[value]) {
+            throw `Expected ${value} to parse as ${valid[value]}, got ${actual}`;
+        }
+    });
+    invalid.forEach(function(value) {
+        if (!isNaN(awscred._parseRfc3339Timestamp(value))) {
+            throw `Expected ${value} to be refused as an RFC 3339 timestamp`;
+        }
+    });
+}
+
+async function testContainerFullUriOffsetExpirationIsNormalized() {
+    printHeader('testContainerFullUriOffsetExpirationIsNormalized');
+    clearProviderEnv();
+    process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] = CONTAINER_CREDS_FULL_URI;
+    /* An emulator may send a numeric offset, which njs's Date.parse cannot
+       read; the cached value must be one the refresh check can. */
+    const body = Object.assign({}, MOCK_AWS_CREDS_RESPONSE,
+        {Expiration: '2099-12-10T14:00:00-05:00'});
+    globalThis.ngx.fetch = function() {
+        return Promise.resolve({
+            ok: true,
+            json: function() {
+                return Promise.resolve(body);
+            },
+        });
+    };
+
+    try {
+        await awscred.fetchCredentials(makeExpect200Request());
+        const credentials = awscred.readCredentials({});
+        if (!credentials || credentials.expiration !== '2099-12-10T19:00:00.000Z') {
+            throw 'Expected the offset Expiration to be cached as 2099-12-10T19:00:00.000Z, got: ' +
+                (credentials ? credentials.expiration : credentials);
         }
     } finally {
         clearProviderEnv();
@@ -2401,6 +2466,8 @@ async function test() {
     await testContainerFullUriDisallowedHostIsNotFetched();
     await testContainerFullUriAllowAnyHost();
     await testContainerFullUriIncompleteResponseIsRejected();
+    testParseRfc3339Timestamp();
+    await testContainerFullUriOffsetExpirationIsNormalized();
     await testContainerAuthorizationTokenWithNewlineIsRejected();
     await testContainerEmptyFullUriIsUnset();
     testResolveContainerCredentialsUriTarget();

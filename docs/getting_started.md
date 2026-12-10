@@ -10,6 +10,7 @@
 [Running Using AWS Instance Profile Credentials](#running-using-aws-instance-profile-credentials)  
 [Running on EKS with IAM roles for service accounts](#running-on-eks-with-iam-roles-for-service-accounts)  
 [Running on EKS with EKS Pod Identities](#running-on-eks-with-eks-pod-identities)  
+[Running with Another Container Credentials Endpoint](#running-with-another-container-credentials-endpoint)  
 [Troubleshooting](#troubleshooting)  
 
 ## Configuration
@@ -1146,12 +1147,13 @@ A token containing CR or LF is rejected. `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI
 The full URI must be an `http` or `https` URL of visible ASCII characters whose host is a DNS name or an IP address
 (IPv6 in brackets, IPv4 without), with an optional port from 1 to 65535. An `https` URL may name any host. A plain
 `http` URL may name only `localhost`, `127.0.0.0/8`, `[::1]`, `169.254.170.2`, `169.254.170.23` or `[fd00:ec2::23]`.
-botocore and the AWS SDK for JavaScript allow these hosts too, and also accept other spellings of the loopback
-addresses, such as `127.1`. The gateway fetches `localhost`, which the AWS IoT Greengrass token exchange service uses, from
-`127.0.0.1` with the original `Host` header: the NGINX resolver (see `DNS_RESOLVERS`) looks host names up in DNS and
-does not read `/etc/hosts`. Other host names are refused over `http` for the same reason. An `https://localhost` URL
-is not rewritten, so that the certificate name check still works: NGINX looks `localhost` up through
-`DNS_RESOLVERS`, which must answer for it. The container refuses to start with a full URI that breaks these rules.
+botocore and the AWS SDK for JavaScript allow these hosts too. They also accept a few other spellings of the loopback
+addresses, which the gateway refuses: botocore accepts long-form IPv6 such as `[0:0:0:0:0:0:0:1]`, and the JavaScript
+SDK accepts short IPv4 such as `127.1`. The gateway fetches `localhost`, which the AWS IoT Greengrass token exchange
+service uses, from `127.0.0.1` with the original `Host` header: the NGINX resolver (see `DNS_RESOLVERS`) looks host
+names up in DNS and does not read `/etc/hosts`. Other host names are refused over `http` for the same reason. An
+`https://localhost` URL is not rewritten, so that the certificate name check still works: NGINX looks `localhost` up
+through `DNS_RESOLVERS`, which must answer for it. The container refuses to start with a full URI that breaks these rules.
 
 Local AWS emulators often serve container credentials from their own container address over plain `http`. To use
 one, set `CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true`. When the full URI names a host that the check would refuse, the

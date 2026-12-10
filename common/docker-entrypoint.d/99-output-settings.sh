@@ -61,10 +61,11 @@ fi
 # in effect only when it changes something: the full URI is the credential
 # source (no static credentials, ECS relative URI or web identity token file
 # wins first) and it is a plain-http URI whose host the check would refuse.
-# The host list matches 00-check-for-required-env.sh, which has already
-# validated the URI; 127.* is enough here because that script refuses
-# anything that is not a valid 127.0.0.0/8 address. The spellings match
-# gateway_env_lib.sh#parseBoolean, which this POSIX script does not source.
+# The host list and the 127.0.0.0/8 pattern match
+# 00-check-for-required-env.sh; with the opt-out on, that script lets any
+# other host through, so a DNS name such as 127.0.0.1.example.com must not
+# count as loopback here. The spellings match gateway_env_lib.sh#parseBoolean,
+# which this POSIX script does not source.
 container_credentials_any_host="disabled"
 case "${CONTAINER_CREDENTIALS_ALLOW_ANY_HOST:-}" in
   [Tt][Rr][Uu][Ee] | [Yy][Ee][Ss] | 1)
@@ -74,12 +75,21 @@ case "${CONTAINER_CREDENTIALS_ALLOW_ANY_HOST:-}" in
       && [ -z "${AWS_WEB_IDENTITY_TOKEN_FILE+x}" ] \
       && ! { { [ -n "${AWS_ACCESS_KEY_ID:-}" ] || [ -n "${AWS_ACCESS_KEY_ID_FILE:-}" ]; } \
              && { [ -n "${AWS_SECRET_ACCESS_KEY:-}" ] || [ -n "${AWS_SECRET_ACCESS_KEY_FILE:-}" ]; }; }; then
-      case "${full_uri_lower}" in
-        http://localhost | http://localhost[:/?]* | http://127.* | "http://[::1]"* \
-          | http://169.254.170.2 | http://169.254.170.2[:/?]* \
-          | http://169.254.170.23 | http://169.254.170.23[:/?]* | "http://[fd00:ec2::23]"*) ;;
-        http://*)
-          container_credentials_any_host="enabled (plain-http credential fetches to any host)" ;;
+      full_uri_rest="${full_uri_lower#http://}"
+      case "${full_uri_rest}" in
+        "${full_uri_lower}") full_uri_host="" ;; # not plain http
+        \[*) full_uri_host="${full_uri_rest%%]*}]" ;;
+        *) full_uri_host="${full_uri_rest%%[:/?]*}" ;;
+      esac
+      case "${full_uri_host}" in
+        "" | localhost | "[::1]" | 169.254.170.2 | 169.254.170.23 | "[fd00:ec2::23]") ;;
+        *)
+          ipv4_octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+          if ! printf '%s' "${full_uri_host}" \
+            | grep -Eq "^127\.${ipv4_octet}\.${ipv4_octet}\.${ipv4_octet}\$"; then
+            container_credentials_any_host="enabled (plain-http credential fetches to any host)"
+          fi
+          ;;
       esac
     fi
     ;;
