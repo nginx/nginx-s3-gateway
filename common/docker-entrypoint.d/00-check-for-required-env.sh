@@ -232,7 +232,9 @@ elif [ "${assume_role_selected}" = 1 ] && [[ ! -v AWS_CONTAINER_AUTHORIZATION_TO
 elif { [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] || [[ -v AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ]]; } \
   && [ "${static_credentials_configured}" = 0 ] \
   && [[ ! -v AWS_WEB_IDENTITY_TOKEN_FILE ]]; then
-  if [ -n "${AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE:-}" ] || [ -z "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ]; then
+  eks_agent_uri_re='^[Hh][Tt][Tt][Pp]://(169\.254\.170\.23|\[[Ff][Dd]00:[Ee][Cc]2::23\])([:/?]|$)'
+  if [ -z "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] || { [ -n "${AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE:-}" ] \
+    && [[ "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" =~ ${eks_agent_uri_re} ]]; }; then
     echo "Running inside EKS with EKS pod identity"
   else
     echo "Using container credentials from AWS_CONTAINER_CREDENTIALS_FULL_URI"
@@ -475,7 +477,7 @@ if [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] \
   && [ "${static_credentials_configured}" = 0 ] \
   && [[ ! -v AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ]] \
   && [[ ! -v AWS_WEB_IDENTITY_TOKEN_FILE ]]; then
-  full_uri_re='^([Hh][Tt][Tt][Pp][Ss]?)://(\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*\]|[A-Za-z0-9._-]+)(:[0-9]{1,5})?([/?].*)?$'
+  full_uri_re='^([Hh][Tt][Tt][Pp][Ss]?)://(\[[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*\]|[A-Za-z0-9._-]+)(:[0-9]{1,5})?([/?].*)?$'
   # LC_ALL=C in a subshell makes the range byte-wise: anything outside
   # 0x21-0x7e (space, control or non-ASCII bytes) is refused, as in njs.
   if (LC_ALL=C; [[ "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" =~ [^!-~] ]]) \
@@ -504,7 +506,7 @@ if [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] \
       esac
       if [ "${full_uri_host_allowed}" = 0 ]; then
         if [ "$(parseBoolean "${CONTAINER_CREDENTIALS_ALLOW_ANY_HOST:-}")" = 1 ]; then
-          echo "WARNING: CONTAINER_CREDENTIALS_ALLOW_ANY_HOST is true - fetching container credentials from ${full_uri_host} over plain http. Use this only with a local AWS emulator."
+          echo "WARNING: CONTAINER_CREDENTIALS_ALLOW_ANY_HOST is true - fetching container credentials from ${full_uri_host} over plain http, so the authorization token and the credentials cross the network unencrypted. Use this only with a local AWS emulator."
         else
           >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI host ${full_uri_host} is not allowed over http: use https, localhost, a 127.0.0.0/8 or [::1] loopback address, 169.254.170.2, 169.254.170.23 or [fd00:ec2::23], or set CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true for a local emulator"
           failed=1
