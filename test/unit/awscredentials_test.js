@@ -2210,6 +2210,43 @@ async function testContainerFullUriDisallowedHostIsNotFetched() {
     }
 }
 
+async function testContainerFullUriIncompleteResponseIsRejected() {
+    printHeader('testContainerFullUriIncompleteResponseIsRejected');
+    clearProviderEnv();
+    process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] = CONTAINER_CREDS_FULL_URI;
+    process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'] = 'A_PLAIN_TOKEN';
+    /* Each body lacks one usable field, so none may be cached. */
+    const bodies = [
+        {},
+        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {AccessKeyId: ''}),
+        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {SecretAccessKey: undefined}),
+        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {Token: 42}),
+        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {Expiration: undefined}),
+        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {Expiration: 'not a date'}),
+    ];
+
+    try {
+        for (let i = 0; i < bodies.length; i++) {
+            const state = {returnedCode: null};
+            globalThis.ngx.fetch = function() {
+                return Promise.resolve({
+                    ok: true,
+                    json: function() {
+                        return Promise.resolve(bodies[i]);
+                    },
+                });
+            };
+            await awscred.fetchCredentials(makeRecordingRequest(state));
+            if (state.returnedCode !== 500) {
+                throw `Expected an incomplete response (case ${i}) to fail with 500, got: ` +
+                    state.returnedCode;
+            }
+        }
+    } finally {
+        clearProviderEnv();
+    }
+}
+
 async function testContainerFullUriAllowAnyHost() {
     printHeader('testContainerFullUriAllowAnyHost');
     clearProviderEnv();
@@ -2363,6 +2400,7 @@ async function test() {
     testResolveContainerCredentialsUriChecks();
     await testContainerFullUriDisallowedHostIsNotFetched();
     await testContainerFullUriAllowAnyHost();
+    await testContainerFullUriIncompleteResponseIsRejected();
     await testContainerAuthorizationTokenWithNewlineIsRejected();
     await testContainerEmptyFullUriIsUnset();
     testResolveContainerCredentialsUriTarget();

@@ -919,6 +919,22 @@ async function _fetchContainerFullUriCredentials() {
     });
     _checkResponseOk(resp, 'container credentials endpoint');
     const creds = await resp.json();
+    /* The full URI can name any endpoint, so check the fields before the
+       credentials are cached: an empty field would fail every S3 request as
+       an opaque 403, and a missing or unparseable Expiration would parse as
+       NaN and defeat the refresh check. The body is not included in the
+       message, because a wrong-but-2xx response could still contain
+       credential material. */
+    const fields = ['AccessKeyId', 'SecretAccessKey', 'Token', 'Expiration'];
+    for (let i = 0; i < fields.length; i++) {
+        const value = creds ? creds[fields[i]] : undefined;
+        if (typeof value !== 'string' || value === '') {
+            throw `container credentials endpoint response is missing ${fields[i]}`;
+        }
+    }
+    if (isNaN(Date.parse(creds.Expiration))) {
+        throw 'container credentials endpoint response has an invalid Expiration';
+    }
 
     return {
         accessKeyId: creds.AccessKeyId,
