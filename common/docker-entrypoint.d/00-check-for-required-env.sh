@@ -193,13 +193,14 @@ elif [[ -v AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ]]; then
 # would otherwise be silently ignored at request time (njs falls through to
 # the instance credential providers without statics) - and it fails unless
 # a provider njs would actually use is configured: the ECS branch above
-# already wins by ordering, and EKS pod identity is exempted here for the
-# same reason (njs serves via pod identity and ignores the stray ARN). The
+# already wins by ordering, and EKS pod identity and any other full-URI
+# container endpoint are exempted here for the same reason (njs serves via
+# that endpoint and ignores the stray ARN). The
 # check must still come before the session-token and IMDS branches so that
 # neither temporary source credentials nor an IMDS-capable host skips the
 # requirement.
 # See https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html
-elif [ "${assume_role_selected}" = 1 ] && [[ ! -v AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ]]; then
+elif [ "${assume_role_selected}" = 1 ] && [[ ! -v AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ]] && [[ ! -v AWS_CONTAINER_CREDENTIALS_FULL_URI ]]; then
   echo "AWS_ROLE_ARN selects STS AssumeRole mode, but the static credentials that must sign the AssumeRole request are missing - add them or remove AWS_ROLE_ARN"
   requireStaticCredential "AWS_ACCESS_KEY_ID"
   requireStaticCredential "AWS_SECRET_ACCESS_KEY"
@@ -228,6 +229,11 @@ elif [[ -v AWS_WEB_IDENTITY_TOKEN_FILE ]]; then
 #    Example: We are running inside an EKS cluster with a pod identity configured.
 elif [[ -v AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ]]; then
   echo "Running inside EKS with EKS pod identity"
+
+# e) Using container credentials from a full URI, without a pod identity token file.
+#    See https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html
+elif [[ -v AWS_CONTAINER_CREDENTIALS_FULL_URI ]]; then
+  echo "Using container credentials from AWS_CONTAINER_CREDENTIALS_FULL_URI"
 
 elif [[ -v S3_ACCESS_KEY_ID ]]; then
   echo "Deprecated the S3_ACCESS_KEY_ID! Use the environment variable of AWS_ACCESS_KEY_ID instead"

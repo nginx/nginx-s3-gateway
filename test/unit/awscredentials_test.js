@@ -78,6 +78,13 @@ const ECS_CREDS_RELATIVE_URI = '/example';
 const ECS_CREDS_URL = `http://169.254.170.2${ECS_CREDS_RELATIVE_URI}`;
 
 /**
+ * URL assigned to AWS_CONTAINER_CREDENTIALS_FULL_URI by tests exercising the
+ * full-URI form of the container credential provider. Deliberately not the
+ * EKS Pod Identity Agent address, so a test fails if that default is used.
+ */
+const CONTAINER_CREDS_FULL_URI = 'http://172.18.0.2:4566/v2/credentials/example';
+
+/**
  * Key used by awscredentials.js for the OSS shared-dictionary cache.
  */
 const INSTANCE_CREDENTIAL_CACHE_KEY = credentialCacheMock.INSTANCE_CREDENTIAL_CACHE_KEY;
@@ -104,6 +111,8 @@ function clearProviderEnv() {
     delete process.env['AWS_CONTAINER_CREDENTIALS_RELATIVE_URI'];
     delete process.env['AWS_WEB_IDENTITY_TOKEN_FILE'];
     delete process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE'];
+    delete process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'];
+    delete process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'];
     delete process.env['AWS_ROLE_ARN'];
 }
 
@@ -1965,6 +1974,90 @@ function testWriteInvalidCredentials() {
     }
 }
 
+/**
+ * Runs fetchCredentials with ngx.fetch mocked to record the URL and the
+ * Authorization header it was called with, and to answer with credentials.
+ *
+ * @returns {Promise<{url: string, authorization: string|undefined}>}
+ */
+async function fetchWithRecordingMock() {
+    const recorded = {url: null, authorization: undefined};
+    globalThis.ngx.fetch = function(url, options) {
+        console.log(' fetching container credentials from ' + url);
+        recorded.url = url;
+        if (options && options.headers && 'Authorization' in options.headers) {
+            recorded.authorization = options.headers['Authorization'].toString();
+        }
+        return Promise.resolve({
+            ok: true,
+            json: function() {
+                return Promise.resolve(MOCK_AWS_CREDS_RESPONSE);
+            },
+        });
+    };
+    await awscred.fetchCredentials(makeExpect200Request());
+    return recorded;
+}
+
+async function testContainerFullUriWithTokenFile() {
+    printHeader('testContainerFullUriWithTokenFile');
+    clearProviderEnv();
+    const tokenFile = tempFilePath('full-uri-token-unit-test', '');
+    fs.writeFileSync(tokenFile, 'A_FILE_TOKEN\n');
+    process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] = CONTAINER_CREDS_FULL_URI;
+    process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE'] = tokenFile;
+    /* The token file wins over the plain token, as in the AWS SDKs. */
+    process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'] = 'A_PLAIN_TOKEN';
+
+    try {
+        const recorded = await fetchWithRecordingMock();
+        if (recorded.url !== CONTAINER_CREDS_FULL_URI || recorded.authorization !== 'A_FILE_TOKEN') {
+            throw 'Full-URI credentials were not fetched with the token file.\n' +
+                `Actual:   [${recorded.url} ${recorded.authorization}]\n` +
+                `Expected: [${CONTAINER_CREDS_FULL_URI} A_FILE_TOKEN]`;
+        }
+    } finally {
+        clearProviderEnv();
+        removeIfExists(tokenFile);
+    }
+}
+
+async function testContainerFullUriWithPlainToken() {
+    printHeader('testContainerFullUriWithPlainToken');
+    clearProviderEnv();
+    process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] = CONTAINER_CREDS_FULL_URI;
+    process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'] = 'A_PLAIN_TOKEN';
+
+    try {
+        const recorded = await fetchWithRecordingMock();
+        if (recorded.url !== CONTAINER_CREDS_FULL_URI || recorded.authorization !== 'A_PLAIN_TOKEN') {
+            throw 'Full-URI credentials were not fetched with the plain token.\n' +
+                `Actual:   [${recorded.url} ${recorded.authorization}]\n` +
+                `Expected: [${CONTAINER_CREDS_FULL_URI} A_PLAIN_TOKEN]`;
+        }
+    } finally {
+        clearProviderEnv();
+    }
+}
+
+async function testContainerRelativeUriWinsOverFullUri() {
+    printHeader('testContainerRelativeUriWinsOverFullUri');
+    clearProviderEnv();
+    process.env['AWS_CONTAINER_CREDENTIALS_RELATIVE_URI'] = ECS_CREDS_RELATIVE_URI;
+    process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] = CONTAINER_CREDS_FULL_URI;
+
+    try {
+        const recorded = await fetchWithRecordingMock();
+        if (recorded.url !== ECS_CREDS_URL) {
+            throw 'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI must win over the full URI.\n' +
+                `Actual:   [${recorded.url}]\n` +
+                `Expected: [${ECS_CREDS_URL}]`;
+        }
+    } finally {
+        clearProviderEnv();
+    }
+}
+
 async function test() {
     await testEc2CredentialRetrieval();
     await testEcsCredentialRetrieval();
@@ -1982,6 +2075,9 @@ async function test() {
     testTryAcquireCredentialRefreshLock();
     await testEKSPodIdentityCredentialRetrieval();
     await testEKSPodIdentityCredentialRetrievalNon200Response();
+    await testContainerFullUriWithTokenFile();
+    await testContainerFullUriWithPlainToken();
+    await testContainerRelativeUriWinsOverFullUri();
     await testEc2CredentialRetrievalNon200Response();
     await testEc2CredentialRetrievalIMDSv1Fallback();
     await testEc2CredentialRetrievalIMDSv1FallbackOnTokenError();

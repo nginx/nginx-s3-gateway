@@ -54,7 +54,8 @@ const EC2_IMDS_TOKEN_ENDPOINT = 'http://169.254.169.254/latest/api/token';
 const EC2_IMDS_SECURITY_CREDENTIALS_ENDPOINT = 'http://169.254.169.254/latest/meta-data/iam/security-credentials/';
 
 /**
- * URL to EKS Pod Identity Agent credentials endpoint
+ * URL to EKS Pod Identity Agent credentials endpoint, used when
+ * AWS_CONTAINER_CREDENTIALS_FULL_URI does not name one
  * @type {string}
  */
 const EKS_POD_IDENTITY_AGENT_CREDENTIALS_ENDPOINT = 'http://169.254.170.23/v1/credentials'
@@ -609,11 +610,16 @@ async function fetchCredentials(r) {
             return;
         }
     } 
-    else if (utils.areAllEnvVarsSet('AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE')) {
+    /* The container credential provider's full-URI form, which EKS Pod
+       Identity uses: AWS_CONTAINER_CREDENTIALS_RELATIVE_URI wins when both
+       are set, as in the AWS SDKs.
+       https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html */
+    else if (utils.areAllEnvVarsSet('AWS_CONTAINER_CREDENTIALS_FULL_URI') ||
+             utils.areAllEnvVarsSet('AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE')) {
         try {
             credentials = await _fetchEKSPodIdentityCredentials(r)
         } catch (e) {
-            r.error(`Could not assume role using EKS pod identity: ${e}`);
+            r.error(`Could not load container credentials from the full URI: ${e}`);
             _returnCredentialFetchFailure(r, cachedValidUntilMs);
             return;
         }
@@ -767,23 +773,31 @@ async function _fetchEC2RoleCredentials(r) {
 }
 
 /**
- * Get the credentials needed to generate AWS signatures from the EKS Pod Identity Agent
- * endpoint.
+ * Get the credentials needed to generate AWS signatures from the endpoint
+ * named by AWS_CONTAINER_CREDENTIALS_FULL_URI, or from the EKS Pod Identity
+ * Agent when it names none. The Authorization header comes from
+ * AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE, else from
+ * AWS_CONTAINER_AUTHORIZATION_TOKEN.
  *
+ * @see {@link https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html | Container credential provider}
  * @returns {Promise<Credentials>}
  * @private
  */
 async function _fetchEKSPodIdentityCredentials() {
-    /* Trim the token so a trailing newline in a hand-created token file does
-       not produce an invalid Authorization header value; tokens themselves
-       never contain whitespace. */
-    const token = fs.readFileSync(process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE']).toString().trim();
-    let resp = await ngx.fetch(EKS_POD_IDENTITY_AGENT_CREDENTIALS_ENDPOINT, {
-        headers: {
-            'Authorization': token,
-        },
+    const uri = process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] || EKS_POD_IDENTITY_AGENT_CREDENTIALS_ENDPOINT;
+    const headers = {};
+    if (utils.areAllEnvVarsSet('AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE')) {
+        /* Trim the token so a trailing newline in a hand-created token file does
+           not produce an invalid Authorization header value; tokens themselves
+           never contain whitespace. */
+        headers['Authorization'] = fs.readFileSync(process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE']).toString().trim();
+    } else if (utils.areAllEnvVarsSet('AWS_CONTAINER_AUTHORIZATION_TOKEN')) {
+        headers['Authorization'] = process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'];
+    }
+    let resp = await ngx.fetch(uri, {
+        headers: headers,
     });
-    _checkResponseOk(resp, 'EKS Pod Identity credentials endpoint');
+    _checkResponseOk(resp, 'container credentials endpoint');
     const creds = await resp.json();
 
     return {
