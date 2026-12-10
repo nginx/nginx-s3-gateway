@@ -1138,7 +1138,8 @@ metadata:
 The gateway supports the full-URI form of the
 [container credential provider](https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html),
 which EKS Pod Identity uses and other runtimes can use too. It works in the container images only: the standalone
-install does not pass these variables to NGINX.
+installer declares these variables for NGINX, but it does not write them to `/etc/nginx/environment` and its
+startup checks do not cover them.
 
 - `AWS_CONTAINER_CREDENTIALS_FULL_URI` - URL the gateway fetches credentials from. When it is unset or empty and
   `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` is set, the gateway uses the EKS Pod Identity Agent at
