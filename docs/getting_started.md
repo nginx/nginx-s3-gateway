@@ -1109,8 +1109,8 @@ using [Pod Identities](https://docs.aws.amazon.com/eks/latest/userguide/pod-iden
 - [Configure your pods, Deployments, etc to use the Service Account](https://docs.aws.amazon.com/eks/latest/userguide/pod-configuration.html)
 - As soon as the pods/deployments are updated, you will see the couple of Env Variables listed below in the pods.
   - `AWS_CONTAINER_CREDENTIALS_FULL_URI` - Contains the URI of the EKS Pod Identity Agent that will provide the credentials
-  - `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` - Contains the token which will be used to create temporary credentials
-    using the EKS Pod Identity Agent.
+  - `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` - Path of the file holding the token which will be used to create
+    temporary credentials using the EKS Pod Identity Agent.
 - Requires `AWS_SIGS_VERSION=4`: pod identity credentials always include a session token, which v2 signatures cannot
   cover; the container refuses to start otherwise.
 - Other container credentials endpoints are covered in
@@ -1143,18 +1143,20 @@ which EKS Pod Identity uses and other runtimes can use too:
 A token containing CR or LF is rejected. `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` (ECS) and
 `AWS_WEB_IDENTITY_TOKEN_FILE` take precedence over the full URI.
 
-The full URI must be an `http` or `https` URL whose host is a DNS name or an IP address (IPv6 in brackets), with an
-optional port from 1 to 65535. An `https` URL may name any host. A plain `http` URL may name only `localhost`,
-`127.0.0.0/8`, `[::1]`, `169.254.170.2`, `169.254.170.23` or `[fd00:ec2::23]`, the hosts botocore and the AWS SDK for
-JavaScript allow. The gateway fetches `localhost`, which the AWS IoT Greengrass token exchange service uses, from
+The full URI must be an `http` or `https` URL of visible ASCII characters whose host is a DNS name or an IP address
+(IPv6 in brackets, IPv4 without), with an optional port from 1 to 65535. An `https` URL may name any host. A plain
+`http` URL may name only `localhost`, `127.0.0.0/8`, `[::1]`, `169.254.170.2`, `169.254.170.23` or `[fd00:ec2::23]`.
+botocore and the AWS SDK for JavaScript allow these hosts too, and also accept other spellings of the loopback
+addresses, such as `127.1`. The gateway fetches `localhost`, which the AWS IoT Greengrass token exchange service uses, from
 `127.0.0.1` with the original `Host` header: the NGINX resolver (see `DNS_RESOLVERS`) looks host names up in DNS and
-does not read `/etc/hosts`. Other host names are refused over `http` for the same reason. The container refuses to
-start with a full URI that breaks these rules.
+does not read `/etc/hosts`. Other host names are refused over `http` for the same reason. An `https://localhost` URL
+is not rewritten, so that the certificate name check still works: NGINX looks `localhost` up through
+`DNS_RESOLVERS`, which must answer for it. The container refuses to start with a full URI that breaks these rules.
 
 Local AWS emulators often serve container credentials from their own container address over plain `http`. To use
-one, set `CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true`. The container then logs a warning at startup, and the settings
-banner shows the check as off. Don't set it anywhere else: it lets the authorization token and the credentials cross
-the network in clear text.
+one, set `CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true`. When the full URI names a host that the check would refuse, the
+container then logs a warning at startup and the settings banner shows the check as off. Don't set it anywhere
+else: it lets the authorization token and the credentials cross the network in clear text.
 
 Notes:
 

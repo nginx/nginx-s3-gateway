@@ -2136,6 +2136,12 @@ function testResolveContainerCredentialsUriChecks() {
         'http://127.0.0.1\\@example.com/creds',
         'http://127.0.0.1 /creds',
         'http://127.0.0.1/creds\n',
+        /* Only visible ASCII is accepted, so the entrypoint and njs agree. */
+        'http://127.0.0.1/creds\u2028',
+        'http://127.0.0.1/cr\u00e9ds',
+        /* ngx.fetch refuses a bracketed IPv4 address. */
+        'http://[127.0.0.1]:8080/creds',
+        'http://[169.254.170.2]/creds',
     ];
     try {
         allowed.forEach(function(uri) {

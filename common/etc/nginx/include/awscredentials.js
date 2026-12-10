@@ -76,7 +76,8 @@ const CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS = [
 
 /**
  * A full URI the gateway accepts: scheme, then a host made only of letters,
- * digits, dots and dashes or a bracketed IPv6 literal, then an optional port,
+ * digits, dots and dashes or a bracketed IPv6 literal (which must contain a
+ * colon: ngx.fetch refuses a bracketed IPv4 address), then an optional port,
  * then '/', '?' or the end. The narrow host grammar keeps the host that the
  * check sees the same as the host ngx.fetch connects to: NGINX ends the host
  * only at ':', '/' or '?', so a looser pattern would let
@@ -85,7 +86,7 @@ const CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS = [
  * @type {RegExp}
  */
 const CONTAINER_CREDENTIALS_URI_PATTERN =
-    /^(https?):\/\/(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?([/?].*)?$/i;
+    /^(https?):\/\/(\[[0-9a-f.]*:[0-9a-f:.]*\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?([/?].*)?$/i;
 
 /**
  * An IPv4 address in 127.0.0.0/8, each octet 0-255 without leading zeros.
@@ -810,7 +811,8 @@ async function _fetchEC2RoleCredentials(r) {
 /**
  * Check a container credentials full URI and work out how to fetch it. The
  * URI must match CONTAINER_CREDENTIALS_URI_PATTERN, use a port from 1 to
- * 65535 if it names one, and contain no whitespace or control characters.
+ * 65535 if it names one, and contain only visible ASCII characters (no
+ * whitespace, control or non-ASCII characters).
  * https is then allowed to any host. Plain http is allowed only to
  * 127.0.0.0/8, CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS or 'localhost', so the
  * authorization token and the returned credentials never cross the network
@@ -829,7 +831,7 @@ async function _fetchEC2RoleCredentials(r) {
  * @private
  */
 function _resolveContainerCredentialsUri(uri) {
-    const match = /[\x00-\x20\x7f]/.test(uri) ? null : CONTAINER_CREDENTIALS_URI_PATTERN.exec(uri);
+    const match = /[^\x21-\x7e]/.test(uri) ? null : CONTAINER_CREDENTIALS_URI_PATTERN.exec(uri);
     const port = match && match[3] !== undefined ? parseInt(match[3], 10) : null;
     if (!match || (port !== null && (port < 1 || port > 65535))) {
         throw new Error('AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL ' +
