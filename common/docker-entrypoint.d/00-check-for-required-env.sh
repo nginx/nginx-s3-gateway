@@ -222,16 +222,17 @@ elif [ "${assume_role_selected}" = 1 ] && [[ ! -v AWS_CONTAINER_AUTHORIZATION_TO
   requireStaticCredential "AWS_ACCESS_KEY_ID"
   requireStaticCredential "AWS_SECRET_ACCESS_KEY"
 
-# e) Using container credentials from a full URI (EKS Pod Identity sets one
-#    alongside its token file). njs uses it whenever static credentials and a
-#    web identity token file are absent, so it must be announced before the
+# e) Using container credentials from a full URI, or from the EKS Pod Identity
+#    agent when only its token file is set (EKS Pod Identity sets both). njs
+#    uses it whenever static credentials and a web identity token file are
+#    absent, so it must be announced before the
 #    session-token and IMDS branches: on an EC2 host they would otherwise
 #    name a provider the gateway does not use.
 #    See https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html
-elif [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] \
+elif { [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] || [[ -v AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ]]; } \
   && [ "${static_credentials_configured}" = 0 ] \
   && [[ ! -v AWS_WEB_IDENTITY_TOKEN_FILE ]]; then
-  if [ -n "${AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE:-}" ]; then
+  if [ -n "${AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE:-}" ] || [ -z "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ]; then
     echo "Running inside EKS with EKS pod identity"
   else
     echo "Using container credentials from AWS_CONTAINER_CREDENTIALS_FULL_URI"
