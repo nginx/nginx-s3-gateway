@@ -178,6 +178,12 @@ assertValidationAnnounces "a full URI with a pod identity token file" \
   -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://169.254.170.23/v1/credentials \
   -e AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE=/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token
 
+assertValidationAnnounces "a pod identity token file without a full URI alongside a session token" \
+  "Running inside EKS with EKS pod identity" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE=/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token \
+  -e AWS_SESSION_TOKEN=entrypoint-test-session-token
+
 # Deprecated credential names must fail even when a container credentials
 # branch of the ladder matches first.
 assertValidationRejects "a deprecated S3_ACCESS_KEY_ID alongside a full URI" \
