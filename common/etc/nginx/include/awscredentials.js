@@ -61,16 +61,38 @@ const EC2_IMDS_SECURITY_CREDENTIALS_ENDPOINT = 'http://169.254.169.254/latest/me
 const EKS_POD_IDENTITY_AGENT_CREDENTIALS_ENDPOINT = 'http://169.254.170.23/v1/credentials'
 
 /**
- * Hosts that AWS_CONTAINER_CREDENTIALS_FULL_URI may name over plain http, as
- * in the AWS SDKs: loopback and the ECS and EKS container credential
- * addresses. Any host is allowed over https. Addresses in 127.0.0.0/8 are
- * matched separately.
- * @see {@link https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html | Container credential provider}
+ * IP literals that AWS_CONTAINER_CREDENTIALS_FULL_URI may name over plain
+ * http: IPv6 loopback and the ECS and EKS container credential addresses.
+ * Addresses in 127.0.0.0/8 are matched separately. These are the addresses
+ * the AWS SDKs allow (for example botocore's ContainerMetadataFetcher and the
+ * JavaScript SDK's checkUrl). Host names, 'localhost' included, are not
+ * allowed: NGINX resolves them through DNS, not /etc/hosts, so nothing keeps
+ * the answer on loopback.
  * @type {string[]}
  */
-const CONTAINER_CREDENTIALS_HTTP_ALLOWED_HOSTS = [
-    'localhost', '::1', '169.254.170.2', '169.254.170.23', 'fd00:ec2::23'
+const CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS = [
+    '::1', '169.254.170.2', '169.254.170.23', 'fd00:ec2::23'
 ];
+
+/**
+ * A full URI the gateway accepts: scheme, then a host made only of letters,
+ * digits, dots and dashes or a bracketed IPv6 literal, then an optional port,
+ * then '/', '?' or the end. The narrow host grammar keeps the host that the
+ * check sees the same as the host ngx.fetch connects to: NGINX ends the host
+ * only at ':', '/' or '?', so a looser pattern would let
+ * 'http://127.0.0.1#.example.com/' pass as 127.0.0.1 while NGINX looks up
+ * '127.0.0.1#.example.com' in DNS.
+ * @type {RegExp}
+ */
+const CONTAINER_CREDENTIALS_URI_PATTERN =
+    /^(https?):\/\/(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::[0-9]{1,5})?(?:[/?].*)?$/i;
+
+/**
+ * An IPv4 address in 127.0.0.0/8, each octet 0-255 without leading zeros.
+ * @type {RegExp}
+ */
+const IPV4_LOOPBACK_PATTERN =
+    /^127(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}$/;
 
 /**
  * Default IAM role session name used when AWS_ROLE_SESSION_NAME is not set.
@@ -786,42 +808,44 @@ async function _fetchEC2RoleCredentials(r) {
 }
 
 /**
- * Check that a container credentials full URI may be fetched. https is
- * allowed to any host. Plain http is allowed only to the hosts in
- * CONTAINER_CREDENTIALS_HTTP_ALLOWED_HOSTS or 127.0.0.0/8, as in the AWS
- * SDKs, so the authorization token and the returned credentials never cross
- * the network in clear text. CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true lifts
- * the host check for local AWS emulators that serve container credentials
- * from their own address over http.
+ * Check that a container credentials full URI may be fetched. The URI must
+ * match CONTAINER_CREDENTIALS_URI_PATTERN and contain no whitespace or
+ * control characters. https is then allowed to any host. Plain http is
+ * allowed only to 127.0.0.0/8 or CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS, so
+ * the authorization token and the returned credentials never cross the
+ * network in clear text. CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true lifts the
+ * host check, but not the URI pattern, for local AWS emulators that serve
+ * container credentials from their own address over http.
  *
  * @param uri {string} value of AWS_CONTAINER_CREDENTIALS_FULL_URI
- * @throws {Error} when the scheme is not http or https, or the host is not allowed
+ * @throws {Error} when the URI is malformed or the host is not allowed
  * @private
  */
 function _validateContainerCredentialsUri(uri) {
-    const match = /^(https?):\/\/(\[[^\]]*\]|[^/?#:]*)(?::\d*)?(?:[/?#]|$)/i.exec(uri);
-    if (!match || match[2] === '' || match[2] === '[]') {
-        throw new Error('AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL');
+    const match = /[\x00-\x20\x7f]/.test(uri) ? null : CONTAINER_CREDENTIALS_URI_PATTERN.exec(uri);
+    if (!match) {
+        throw new Error('AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL ' +
+            'whose host is a DNS name or an IP address');
     }
     if (match[1].toLowerCase() === 'https' ||
         utils.parseBoolean(process.env['CONTAINER_CREDENTIALS_ALLOW_ANY_HOST'])) {
         return;
     }
     const host = match[2].replace(/^\[|\]$/g, '').toLowerCase();
-    if (CONTAINER_CREDENTIALS_HTTP_ALLOWED_HOSTS.indexOf(host) !== -1 ||
-        /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) {
+    if (CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS.indexOf(host) !== -1 ||
+        IPV4_LOOPBACK_PATTERN.test(host)) {
         return;
     }
     throw new Error(`AWS_CONTAINER_CREDENTIALS_FULL_URI host ${host} is not allowed over http: ` +
-        'use https, a loopback address, 169.254.170.2, 169.254.170.23 or fd00:ec2::23, ' +
-        'or set CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true for a local emulator');
+        'use https, a 127.0.0.0/8 or [::1] loopback address, 169.254.170.2, 169.254.170.23 or ' +
+        '[fd00:ec2::23], or set CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true for a local emulator');
 }
 
 /**
  * Read the Authorization header value for the container credentials
  * endpoint: the contents of AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE, else
  * AWS_CONTAINER_AUTHORIZATION_TOKEN. A token containing CR or LF is rejected,
- * as in the AWS SDKs, because it would make an invalid header.
+ * as botocore and the Go SDK do, because it would make an invalid header.
  *
  * @returns {string|undefined} token, or undefined when neither is set
  * @throws {Error} when the token contains CR or LF

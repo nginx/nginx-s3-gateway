@@ -436,37 +436,49 @@ case "${PREFIX_LEADING_DIRECTORY_PATH:-}" in
 esac
 
 # AWS_CONTAINER_CREDENTIALS_FULL_URI, when njs will use it, must pass the
-# same check as _validateContainerCredentialsUri in awscredentials.js and the
-# AWS SDKs: https to any host, plain http only to loopback or the ECS and EKS
-# container credential addresses, unless CONTAINER_CREDENTIALS_ALLOW_ANY_HOST
-# is true (for local AWS emulators). Failing here gives a clear startup error
-# instead of a 500 on every request.
+# same check as _validateContainerCredentialsUri in awscredentials.js. The
+# URI must be http or https with a host of letters, digits, dots and dashes
+# or a bracketed IPv6 literal, then an optional port, then '/', '?' or the
+# end: NGINX ends the host only at ':', '/' or '?', so a looser pattern would
+# let 'http://127.0.0.1#.example.com/' pass as 127.0.0.1 while NGINX looks
+# up '127.0.0.1#.example.com' in DNS. https is then allowed to any host, and
+# plain http only to 127.0.0.0/8, [::1], 169.254.170.2, 169.254.170.23 or
+# [fd00:ec2::23] - the addresses the AWS SDKs allow. Host names, localhost
+# included, are refused over http because NGINX resolves them through DNS,
+# not /etc/hosts. CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true lifts the host
+# check (not the URI pattern) for local AWS emulators. Failing here gives a
+# clear startup error instead of a 500 on every request.
 # See https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html
 if [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] \
   && [ "${static_credentials_configured}" = 0 ] \
   && [[ ! -v AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ]] \
   && [[ ! -v AWS_WEB_IDENTITY_TOKEN_FILE ]]; then
-  full_uri_re='^([Hh][Tt][Tt][Pp][Ss]?)://(\[[^]]*\]|[^/?#:]*)(:[0-9]*)?([/?#].*)?$'
-  if [[ ! "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" =~ ${full_uri_re} ]] \
-    || [ -z "${BASH_REMATCH[2]}" ] || [ "${BASH_REMATCH[2]}" = "[]" ]; then
-    >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL"
+  full_uri_re='^([Hh][Tt][Tt][Pp][Ss]?)://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?([/?].*)?$'
+  if [[ "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" =~ [[:space:][:cntrl:]] ]] \
+    || [[ ! "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" =~ ${full_uri_re} ]]; then
+    >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL whose host is a DNS name or an IP address"
     failed=1
   else
     full_uri_scheme="${BASH_REMATCH[1],,}"
     full_uri_host="${BASH_REMATCH[2],,}"
     full_uri_host="${full_uri_host#[}"
     full_uri_host="${full_uri_host%]}"
-    if [ "${full_uri_scheme}" = "http" ] \
-      && [ "$(parseBoolean "${CONTAINER_CREDENTIALS_ALLOW_ANY_HOST:-}")" != 1 ]; then
-      case "${full_uri_host}" in
-        localhost | ::1 | 169.254.170.2 | 169.254.170.23 | fd00:ec2::23) ;;
-        *)
-          if [[ ! "${full_uri_host}" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
-            >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI host ${full_uri_host} is not allowed over http: use https, a loopback address, 169.254.170.2, 169.254.170.23 or fd00:ec2::23, or set CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true for a local emulator"
-            failed=1
-          fi
-          ;;
-      esac
+    ipv4_octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+    ipv4_loopback_re="^127\.${ipv4_octet}\.${ipv4_octet}\.${ipv4_octet}\$"
+    if [ "${full_uri_scheme}" = "http" ]; then
+      if [ "$(parseBoolean "${CONTAINER_CREDENTIALS_ALLOW_ANY_HOST:-}")" = 1 ]; then
+        echo "WARNING: CONTAINER_CREDENTIALS_ALLOW_ANY_HOST is true - fetching container credentials from ${full_uri_host} over plain http. Use this only with a local AWS emulator."
+      else
+        case "${full_uri_host}" in
+          ::1 | 169.254.170.2 | 169.254.170.23 | fd00:ec2::23) ;;
+          *)
+            if [[ ! "${full_uri_host}" =~ ${ipv4_loopback_re} ]]; then
+              >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI host ${full_uri_host} is not allowed over http: use https, a 127.0.0.0/8 or [::1] loopback address, 169.254.170.2, 169.254.170.23 or [fd00:ec2::23], or set CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true for a local emulator"
+              failed=1
+            fi
+            ;;
+        esac
+      fi
     fi
   fi
 fi

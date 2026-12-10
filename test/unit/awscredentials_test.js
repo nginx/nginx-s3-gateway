@@ -2090,9 +2090,10 @@ function testValidateContainerCredentialsUri() {
     const allowed = [
         'https://creds.example.com/v1/credentials',
         'HTTPS://172.18.0.2:4566/creds',
-        'http://localhost:8080/creds',
         'http://127.0.0.1/creds',
         'http://127.1.2.3:9000',
+        'http://127.255.255.254?x=1',
+        'http://127.0.0.1/creds#fragment',
         'http://[::1]:8080/creds',
         'http://169.254.170.2/v2/credentials/abc',
         'http://169.254.170.23/v1/credentials',
@@ -2110,6 +2111,19 @@ function testValidateContainerCredentialsUri() {
         '169.254.170.2/creds',
         'http:///creds',
         'http://[]/creds',
+        /* Host names are refused over http, localhost included: NGINX
+           resolves them through DNS, not /etc/hosts. */
+        'http://localhost:8080/creds',
+        'http://127.0.0.999/creds',
+        'http://127.1/creds',
+        /* NGINX ends the host only at ':', '/' or '?', so these would make
+           it look up a DNS name under example.com. */
+        'http://127.0.0.1#.example.com/creds',
+        'http://169.254.170.2#.example.com:80/creds',
+        'http://[::1]#.example.com/creds',
+        'http://127.0.0.1\\@example.com/creds',
+        'http://127.0.0.1 /creds',
+        'http://127.0.0.1/creds\n',
     ];
     try {
         allowed.forEach(function(uri) {
@@ -2131,15 +2145,18 @@ function testValidateContainerCredentialsUri() {
         process.env['CONTAINER_CREDENTIALS_ALLOW_ANY_HOST'] = 'true';
         awscred._validateContainerCredentialsUri(CONTAINER_CREDS_EMULATOR_URI);
         awscred._validateContainerCredentialsUri('http://creds.internal/v1/credentials');
-        let threw = false;
-        try {
-            awscred._validateContainerCredentialsUri('ftp://172.18.0.2/creds');
-        } catch (e) {
-            threw = true;
-        }
-        if (!threw) {
-            throw 'CONTAINER_CREDENTIALS_ALLOW_ANY_HOST must not allow schemes other than http and https';
-        }
+        let threw;
+        ['ftp://172.18.0.2/creds', 'http://172.18.0.2#.example.com/creds'].forEach(function(uri) {
+            threw = false;
+            try {
+                awscred._validateContainerCredentialsUri(uri);
+            } catch (e) {
+                threw = true;
+            }
+            if (!threw) {
+                throw `CONTAINER_CREDENTIALS_ALLOW_ANY_HOST must keep the URI pattern check: ${uri}`;
+            }
+        });
         process.env['CONTAINER_CREDENTIALS_ALLOW_ANY_HOST'] = 'false';
         threw = false;
         try {
