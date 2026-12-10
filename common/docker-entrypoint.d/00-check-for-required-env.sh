@@ -452,11 +452,13 @@ esac
 # AWS_CONTAINER_CREDENTIALS_FULL_URI, when njs will use it, must pass the
 # same check as _resolveContainerCredentialsUri in awscredentials.js. The
 # URI must hold only visible ASCII characters and be http or https with a
-# host of letters, digits, dots and dashes or a bracketed IPv6 literal (with
-# a colon: ngx.fetch refuses a bracketed IPv4 address), then an optional
-# port, then '/', '?' or the end: NGINX ends the host only at ':', '/' or '?', so a looser pattern would
-# let 'http://127.0.0.1#.example.com/' pass as 127.0.0.1 while NGINX looks
-# up '127.0.0.1#.example.com' in DNS. https is then allowed to any host, and
+# host of letters, digits, dots, dashes and underscores or a bracketed IPv6
+# literal (with a colon: ngx.fetch refuses a bracketed IPv4 address), then an
+# optional port, then '/', '?' or the end ('?' not straight after a bracketed
+# literal or its port, which NGINX's URL parser refuses). NGINX ends the host
+# only at ':', '/' or '?', so a looser pattern would let
+# 'http://127.0.0.1#.example.com/' pass as 127.0.0.1 while NGINX looks up
+# '127.0.0.1#.example.com' in DNS. https is then allowed to any host, and
 # plain http only to localhost, 127.0.0.0/8, [::1], 169.254.170.2,
 # 169.254.170.23 or [fd00:ec2::23] - the hosts botocore and the JavaScript
 # SDK allow. njs fetches localhost from 127.0.0.1, because NGINX would look
@@ -471,13 +473,14 @@ if [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] \
   && [ "${static_credentials_configured}" = 0 ] \
   && [[ ! -v AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ]] \
   && [[ ! -v AWS_WEB_IDENTITY_TOKEN_FILE ]]; then
-  full_uri_re='^([Hh][Tt][Tt][Pp][Ss]?)://(\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?([/?].*)?$'
+  full_uri_re='^([Hh][Tt][Tt][Pp][Ss]?)://(\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*\]|[A-Za-z0-9._-]+)(:[0-9]{1,5})?([/?].*)?$'
   # LC_ALL=C in a subshell makes the range byte-wise: anything outside
   # 0x21-0x7e (space, control or non-ASCII bytes) is refused, as in njs.
   if (LC_ALL=C; [[ "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" =~ [^!-~] ]]) \
     || [[ ! "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" =~ ${full_uri_re} ]] \
     || { [ -n "${BASH_REMATCH[3]}" ] \
-         && { [ "$((10#${BASH_REMATCH[3]#:}))" -lt 1 ] || [ "$((10#${BASH_REMATCH[3]#:}))" -gt 65535 ]; }; }; then
+         && { [ "$((10#${BASH_REMATCH[3]#:}))" -lt 1 ] || [ "$((10#${BASH_REMATCH[3]#:}))" -gt 65535 ]; }; } \
+    || { [[ "${BASH_REMATCH[2]}" == \[* ]] && [[ "${BASH_REMATCH[4]}" == \?* ]]; }; then
     >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL whose host is a DNS name or an IP address, with a port from 1 to 65535"
     failed=1
   else

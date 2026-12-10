@@ -76,9 +76,12 @@ const CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS = [
 
 /**
  * A full URI the gateway accepts: scheme, then a host made only of letters,
- * digits, dots and dashes or a bracketed IPv6 literal (which must contain a
- * colon: ngx.fetch refuses a bracketed IPv4 address), then an optional port,
- * then '/', '?' or the end. The narrow host grammar keeps the host that the
+ * digits, dots, dashes and underscores (container and compose service names
+ * may contain '_') or a bracketed IPv6 literal (which must contain a colon:
+ * ngx.fetch refuses a bracketed IPv4 address), then an optional port, then
+ * '/', '?' or the end. _resolveContainerCredentialsUri also refuses '?'
+ * right after a bracketed IPv6 literal or its port, which NGINX's URL parser
+ * does not accept. The narrow host grammar keeps the host that the
  * check sees the same as the host ngx.fetch connects to: NGINX ends the host
  * only at ':', '/' or '?', so a looser pattern would let
  * 'http://127.0.0.1#.example.com/' pass as 127.0.0.1 while NGINX looks up
@@ -86,7 +89,7 @@ const CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS = [
  * @type {RegExp}
  */
 const CONTAINER_CREDENTIALS_URI_PATTERN =
-    /^(https?):\/\/(\[[0-9a-f.]*:[0-9a-f:.]*\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?([/?].*)?$/i;
+    /^(https?):\/\/(\[[0-9a-f.]*:[0-9a-f:.]*\]|[a-z0-9._-]+)(?::([0-9]{1,5}))?([/?].*)?$/i;
 
 /**
  * An IPv4 address in 127.0.0.0/8, each octet 0-255 without leading zeros.
@@ -833,7 +836,8 @@ async function _fetchEC2RoleCredentials(r) {
 function _resolveContainerCredentialsUri(uri) {
     const match = /[^\x21-\x7e]/.test(uri) ? null : CONTAINER_CREDENTIALS_URI_PATTERN.exec(uri);
     const port = match && match[3] !== undefined ? parseInt(match[3], 10) : null;
-    if (!match || (port !== null && (port < 1 || port > 65535))) {
+    if (!match || (port !== null && (port < 1 || port > 65535)) ||
+        (match[2].charAt(0) === '[' && (match[4] || '').charAt(0) === '?')) {
         throw new Error('AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL ' +
             'whose host is a DNS name or an IP address, with a port from 1 to 65535');
     }
@@ -876,8 +880,8 @@ function _readContainerAuthorizationToken() {
        unset, so an empty token file variable falls back to the plain token. */
     if (utils.areAllEnvVarsSet(['AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE'])) {
         /* Trim the token so a trailing newline in a hand-created token file does
-           not produce an invalid Authorization header value; tokens themselves
-           never contain whitespace. */
+           not produce an invalid Authorization header value. Only the ends are
+           trimmed, so a token with inner spaces such as 'Basic abcd' is kept. */
         token = fs.readFileSync(process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE']).toString().trim();
         source = 'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE';
     } else if (utils.areAllEnvVarsSet(['AWS_CONTAINER_AUTHORIZATION_TOKEN'])) {

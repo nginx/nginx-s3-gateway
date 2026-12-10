@@ -1156,7 +1156,12 @@ also accepts short IPv4 such as `127.1`. The gateway fetches `localhost`, which 
 service uses, from `127.0.0.1` with the original `Host` header: the NGINX resolver (see `DNS_RESOLVERS`) looks host
 names up in DNS and does not read `/etc/hosts`. Other host names are refused over `http` for the same reason. An
 `https://localhost` URL is not rewritten, so that the certificate name check still works: NGINX looks `localhost` up
-through `DNS_RESOLVERS`, which must answer for it. The container refuses to start with a full URI that breaks these rules.
+through `DNS_RESOLVERS`, which must answer for it. The container refuses to start with a full URI that breaks these
+rules.
+
+A gateway container on a Greengrass core device must use the host network (for example `docker run --network host`),
+because the token exchange service listens on the device's own loopback; on a bridge network `127.0.0.1` is the
+container's loopback and every credential fetch fails.
 
 Local AWS emulators often serve container credentials from their own container address over plain `http`. To use
 one, set `CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true`. When the full URI names a host that the check would refuse, the
