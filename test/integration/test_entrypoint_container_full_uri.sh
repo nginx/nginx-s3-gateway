@@ -178,6 +178,21 @@ assertBannerContains "the opt-out in effect for a plain-http full URI" \
   -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}" \
   -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
 
+assertBannerContains "the opt-out in effect for a DNS name that starts with 127." \
+  "Container Credentials From Any Host: enabled" \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://127.0.0.1.example.com/creds \
+  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
+
+assertBannerContains "the opt-out set with a 127.0.0.0/8 address" \
+  "Container Credentials From Any Host: set, not in effect" \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://127.0.0.2:8080/creds \
+  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
+
+assertBannerContains "the opt-out set with an IPv6 allowed address" \
+  "Container Credentials From Any Host: set, not in effect" \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://[fd00:ec2::23]/v1/credentials \
+  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
+
 assertBannerContains "the opt-out set without a plain-http full URI" \
   "Container Credentials From Any Host: set, not in effect" \
   -e AWS_CONTAINER_CREDENTIALS_FULL_URI=https://creds.example.com/v1/credentials \
