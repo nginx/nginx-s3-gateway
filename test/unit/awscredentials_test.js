@@ -87,8 +87,7 @@ const CONTAINER_CREDS_FULL_URI = 'http://127.0.0.1:8080/v2/credentials/example';
 
 /**
  * A full URI on a private network address, like the ones local AWS emulators
- * hand out. The AWS SDKs and the gateway refuse it over plain http unless
- * CONTAINER_CREDENTIALS_ALLOW_ANY_HOST is true.
+ * hand out. The AWS SDKs and the gateway refuse it over plain http.
  */
 const CONTAINER_CREDS_EMULATOR_URI = 'http://172.18.0.2:4566/v2/credentials/example';
 
@@ -121,7 +120,6 @@ function clearProviderEnv() {
     delete process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE'];
     delete process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'];
     delete process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'];
-    delete process.env['CONTAINER_CREDENTIALS_ALLOW_ANY_HOST'];
     delete process.env['AWS_ROLE_ARN'];
 }
 
@@ -2149,7 +2147,7 @@ function testResolveContainerCredentialsUriChecks() {
         /* NGINX's URL parser refuses '?' straight after a bracketed literal. */
         'http://[::1]?x=1',
         'http://[::1]:9000?x=1',
-        /* Over http without the opt-out, '_' names are still refused. */
+        /* '_' names are refused over http. */
         'http://local_emulator:4566/creds',
     ];
     try {
@@ -2167,33 +2165,6 @@ function testResolveContainerCredentialsUriChecks() {
                 throw `Expected the full URI to be rejected: ${uri}`;
             }
         });
-
-        /* The opt-out lifts the host check, but not the scheme check. */
-        process.env['CONTAINER_CREDENTIALS_ALLOW_ANY_HOST'] = 'true';
-        awscred._resolveContainerCredentialsUri(CONTAINER_CREDS_EMULATOR_URI);
-        awscred._resolveContainerCredentialsUri('http://creds.internal/v1/credentials');
-        let threw;
-        ['ftp://172.18.0.2/creds', 'http://172.18.0.2#.example.com/creds'].forEach(function(uri) {
-            threw = false;
-            try {
-                awscred._resolveContainerCredentialsUri(uri);
-            } catch (e) {
-                threw = true;
-            }
-            if (!threw) {
-                throw `CONTAINER_CREDENTIALS_ALLOW_ANY_HOST must keep the URI pattern check: ${uri}`;
-            }
-        });
-        process.env['CONTAINER_CREDENTIALS_ALLOW_ANY_HOST'] = 'false';
-        threw = false;
-        try {
-            awscred._resolveContainerCredentialsUri(CONTAINER_CREDS_EMULATOR_URI);
-        } catch (e) {
-            threw = true;
-        }
-        if (!threw) {
-            throw 'CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=false must keep the host check';
-        }
     } finally {
         clearProviderEnv();
     }
@@ -2321,30 +2292,6 @@ async function testContainerFullUriOffsetExpirationIsNormalized() {
         if (!credentials || credentials.expiration !== '2099-12-10T19:00:00.000Z') {
             throw 'Expected the offset Expiration to be cached as 2099-12-10T19:00:00.000Z, got: ' +
                 (credentials ? credentials.expiration : credentials);
-        }
-    } finally {
-        clearProviderEnv();
-    }
-}
-
-async function testContainerFullUriAllowAnyHost() {
-    printHeader('testContainerFullUriAllowAnyHost');
-    clearProviderEnv();
-    process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] = CONTAINER_CREDS_EMULATOR_URI;
-    process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'] = 'A_PLAIN_TOKEN';
-    process.env['CONTAINER_CREDENTIALS_ALLOW_ANY_HOST'] = 'true';
-
-    try {
-        const recorded = await fetchWithRecordingMock();
-        if (recorded.url !== CONTAINER_CREDS_EMULATOR_URI || recorded.authorization !== 'A_PLAIN_TOKEN') {
-            throw 'CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true must allow an emulator full URI.\n' +
-                `Actual:   [${recorded.url} ${recorded.authorization}]\n` +
-                `Expected: [${CONTAINER_CREDS_EMULATOR_URI} A_PLAIN_TOKEN]`;
-        }
-        /* An emulator reached by a compose service name with '_'. */
-        const serviceUri = 'http://local_emulator:4566/v2/credentials/example';
-        if (awscred._resolveContainerCredentialsUri(serviceUri).uri !== serviceUri) {
-            throw 'CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true must allow a service name with an underscore';
         }
     } finally {
         clearProviderEnv();
@@ -2521,7 +2468,6 @@ async function test() {
     await testContainerRelativeUriWinsOverFullUri();
     testResolveContainerCredentialsUriChecks();
     await testContainerFullUriDisallowedHostIsNotFetched();
-    await testContainerFullUriAllowAnyHost();
     await testContainerFullUriIncompleteResponseIsRejected();
     testParseRfc3339Timestamp();
     await testContainerFullUriOffsetExpirationIsNormalized();

@@ -365,7 +365,7 @@ fi
 for name in ALLOW_DIRECTORY_LIST PROVIDE_INDEX_PAGE \
     APPEND_SLASH_FOR_POSSIBLE_DIRECTORY FOUR_O_FOUR_ON_EMPTY_BUCKET DEBUG \
     AWS_EC2_METADATA_V1_DISABLED CORS_ENABLED PROXY_CACHE_BYPASS_NO_CACHE \
-    ACCESS_LOG_CACHE_STATUS CONTAINER_CREDENTIALS_ALLOW_ANY_HOST; do
+    ACCESS_LOG_CACHE_STATUS; do
   validateBooleanVar "${name}" "${!name:-}" || failed=1
 done
 
@@ -467,10 +467,7 @@ esac
 # 169.254.170.23 or [fd00:ec2::23] - the standard spellings of the hosts
 # botocore and the JavaScript SDK allow. njs fetches localhost from 127.0.0.1, because NGINX would look
 # the name up in DNS rather than /etc/hosts; other host names are refused
-# over http for that reason. A port must be 1-65535.
-# CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true lifts the host check (not the URI
-# checks) for local AWS emulators, with a warning when it lets through a host
-# the check would refuse. Failing here gives a clear startup error
+# over http for that reason. A port must be 1-65535. Failing here gives a clear startup error
 # instead of a 500 on every request.
 # See https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html
 if [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] \
@@ -505,12 +502,8 @@ if [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] \
           ;;
       esac
       if [ "${full_uri_host_allowed}" = 0 ]; then
-        if [ "$(parseBoolean "${CONTAINER_CREDENTIALS_ALLOW_ANY_HOST:-}")" = 1 ]; then
-          echo "WARNING: CONTAINER_CREDENTIALS_ALLOW_ANY_HOST is true - fetching container credentials from ${full_uri_host} over plain http, so the authorization token and the credentials cross the network unencrypted. Use this only with a local AWS emulator."
-        else
-          >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI host ${full_uri_host} is not allowed over http: use https, localhost, a 127.0.0.0/8 or [::1] loopback address, 169.254.170.2, 169.254.170.23 or [fd00:ec2::23], or set CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true for a local emulator"
-          failed=1
-        fi
+        >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI host ${full_uri_host} is not allowed over http: use https, localhost, a 127.0.0.0/8 or [::1] loopback address, 169.254.170.2, 169.254.170.23 or [fd00:ec2::23]"
+        failed=1
       fi
     fi
   fi
