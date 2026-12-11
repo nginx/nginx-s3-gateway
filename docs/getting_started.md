@@ -1140,10 +1140,10 @@ which EKS Pod Identity uses and other runtimes can use too. This works in the co
 - `AWS_CONTAINER_AUTHORIZATION_TOKEN` - token sent as the `Authorization` header when there is no token file.
 
 `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` (ECS) and `AWS_WEB_IDENTITY_TOKEN_FILE` take precedence over the full URI.
-As in the AWS SDKs, an `https` URL may name any host, but a plain `http` URL may name only `127.0.0.0/8`, `[::1]`,
-`169.254.170.2`, `169.254.170.23` or `[fd00:ec2::23]`. Host names, `localhost` included, are refused over `http`,
-because NGINX resolves them through DNS rather than `/etc/hosts`. A refused URI fails each credential fetch with an
-error in the log.
+An `https` URL may name any host. A plain `http` URL may name only `127.0.0.0/8`, `[::1]`, `169.254.170.2`,
+`169.254.170.23` or `[fd00:ec2::23]`. Unlike the AWS SDKs, the gateway refuses host names over `http`, `localhost`
+included, because NGINX resolves them through DNS rather than `/etc/hosts`. A refused URI fails each credential fetch
+with an error in the log.
 
 Notes:
 
