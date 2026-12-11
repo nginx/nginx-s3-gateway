@@ -63,11 +63,11 @@ const EKS_POD_IDENTITY_AGENT_CREDENTIALS_ENDPOINT = 'http://169.254.170.23/v1/cr
 /**
  * IP literals that AWS_CONTAINER_CREDENTIALS_FULL_URI may name over plain
  * http: IPv6 loopback and the ECS and EKS container credential addresses.
- * Addresses in 127.0.0.0/8 are matched separately, and 'localhost' is fetched
- * from 127.0.0.1 (see _resolveContainerCredentialsUri). Together these are
- * the standard spellings of the hosts botocore's ContainerMetadataFetcher and
- * the JavaScript SDK's checkUrl allow. Other host names are refused: NGINX resolves them through
- * DNS, not /etc/hosts, so nothing keeps the answer on loopback.
+ * Addresses in 127.0.0.0/8 are matched separately. Together these are the
+ * standard spellings of the IP addresses botocore's ContainerMetadataFetcher
+ * and the JavaScript SDK's checkUrl allow. Host names, 'localhost' included,
+ * are refused: NGINX resolves them through DNS, not /etc/hosts, so nothing
+ * keeps the answer on loopback.
  * @type {string[]}
  */
 const CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS = [
@@ -658,7 +658,7 @@ async function fetchCredentials(r) {
         try {
             credentials = await _fetchContainerFullUriCredentials(r)
         } catch (e) {
-            r.error(`Could not load container credentials: ${e}`);
+            r.error(`Could not assume role using EKS pod identity: ${e}`);
             _returnCredentialFetchFailure(r, cachedValidUntilMs);
             return;
         }
@@ -817,17 +817,12 @@ async function _fetchEC2RoleCredentials(r) {
  * 65535 if it names one, and contain only visible ASCII characters (no
  * whitespace, control or non-ASCII characters).
  * https is then allowed to any host. Plain http is allowed only to
- * 127.0.0.0/8, CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS or 'localhost', so the
+ * 127.0.0.0/8 or CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS, so the
  * authorization token and the returned credentials never cross the network
- * in clear text.
- *
- * A plain-http 'localhost' (the AWS IoT Greengrass token exchange service
- * hands out http://localhost:<port>/...) is fetched from 127.0.0.1 with the
- * original Host header, because the NGINX resolver would look the name up in
- * DNS. A fragment after the path or query is dropped.
+ * in clear text. A fragment after the path or query is dropped.
  *
  * @param uri {string} value of AWS_CONTAINER_CREDENTIALS_FULL_URI
- * @returns {{uri: string, host: (string|undefined)}} URL to fetch, and the Host header to send when it differs from that URL's host
+ * @returns {string} URL to fetch
  * @throws {Error} when the URI is malformed or the host is not allowed
  * @private
  */
@@ -843,16 +838,12 @@ function _resolveContainerCredentialsUri(uri) {
     const host = match[2].replace(/^\[|\]$/g, '').toLowerCase();
     const portSuffix = port !== null ? `:${match[3]}` : '';
     const rest = (match[4] || '').split('#')[0];
-    if (scheme === 'http' && host === 'localhost') {
-        return {uri: `http://127.0.0.1${portSuffix}${rest}`, host: `${match[2]}${portSuffix}`};
-    }
-    const result = {uri: `${match[1]}://${match[2]}${portSuffix}${rest}`, host: undefined};
     if (scheme === 'https' || CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS.indexOf(host) !== -1 ||
         IPV4_LOOPBACK_PATTERN.test(host)) {
-        return result;
+        return `${match[1]}://${match[2]}${portSuffix}${rest}`;
     }
     throw new Error(`AWS_CONTAINER_CREDENTIALS_FULL_URI host ${host} is not allowed over http: ` +
-        'use https, localhost, a 127.0.0.0/8 or [::1] loopback address, 169.254.170.2, ' +
+        'use https, a 127.0.0.0/8 or [::1] loopback address, 169.254.170.2, ' +
         '169.254.170.23 or [fd00:ec2::23]');
 }
 
@@ -890,66 +881,6 @@ function _readContainerAuthorizationToken() {
 }
 
 /**
- * An RFC 3339 timestamp: date, 'T', time, optional fraction, then 'Z' or a
- * numeric offset.
- * @type {RegExp}
- */
-const RFC3339_TIMESTAMP_PATTERN =
-    /^([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt]([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]+)?(?:[Zz]|([+-])([0-9]{2}):([0-9]{2}))$/;
-
-/**
- * Parse an RFC 3339 timestamp strictly. The field rules match the AWS SDK for
- * JavaScript's fromHttp container credentials parser, which accepts only 'Z'; a
- * numeric offset is accepted too, as the Java, Python and Go SDKs do. njs's
- * Date.parse is no substitute: it returns NaN for a numeric offset such as
- * '+00:00' and accepts out-of-range fields such as '2099-13-45T99:00:00Z'.
- *
- * @param value {string} timestamp to parse
- * @returns {number} milliseconds since the epoch, or NaN when the value is
- *     not a valid RFC 3339 timestamp
- * @private
- */
-function _parseRfc3339Timestamp(value) {
-    const match = RFC3339_TIMESTAMP_PATTERN.exec(value);
-    if (!match) {
-        return NaN;
-    }
-    const year = parseInt(match[1], 10);
-    const month = parseInt(match[2], 10);
-    const day = parseInt(match[3], 10);
-    const hour = parseInt(match[4], 10);
-    const minute = parseInt(match[5], 10);
-    const second = parseInt(match[6], 10);
-    if (month < 1 || month > 12) {
-        return NaN;
-    }
-    /* Computed directly rather than with Date.UTC, which reads years 0-99
-       as 1900-1999. */
-    const isLeapYear = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-    const daysInMonth = [31, isLeapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
-    if (day < 1 || day > daysInMonth ||
-        hour > 23 || minute > 59 || second > 60) {
-        return NaN;
-    }
-    let offsetMinutes = 0;
-    if (match[8] !== undefined) {
-        const offsetHours = parseInt(match[9], 10);
-        const offsetMins = parseInt(match[10], 10);
-        if (offsetHours > 23 || offsetMins > 59) {
-            return NaN;
-        }
-        offsetMinutes = (offsetHours * 60 + offsetMins) * (match[8] === '-' ? -1 : 1);
-    }
-    const fractionMs = match[7] !== undefined ?
-        Math.floor(parseFloat('0' + match[7]) * 1000) : 0;
-    /* setUTCFullYear takes the year as given, so years 0-99 stay as they are. */
-    const date = new Date(0);
-    date.setUTCFullYear(year, month - 1, day);
-    date.setUTCHours(hour, minute, second, fractionMs);
-    return date.getTime() - offsetMinutes * 60000;
-}
-
-/**
  * Get the credentials needed to generate AWS signatures from the endpoint
  * named by AWS_CONTAINER_CREDENTIALS_FULL_URI, or from the EKS Pod Identity
  * Agent when it names none. The Authorization header comes from
@@ -961,47 +892,24 @@ function _parseRfc3339Timestamp(value) {
  * @private
  */
 async function _fetchContainerFullUriCredentials() {
-    const target = _resolveContainerCredentialsUri(
+    const uri = _resolveContainerCredentialsUri(
         process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] || EKS_POD_IDENTITY_AGENT_CREDENTIALS_ENDPOINT);
     const headers = {};
-    if (target.host !== undefined) {
-        headers['Host'] = target.host;
-    }
     const token = _readContainerAuthorizationToken();
     if (token !== undefined && /\S/.test(token)) {
         headers['Authorization'] = token;
     }
-    let resp = await ngx.fetch(target.uri, {
+    let resp = await ngx.fetch(uri, {
         headers: headers,
     });
     _checkResponseOk(resp, 'container credentials endpoint');
     const creds = await resp.json();
-    /* The full URI can name any endpoint, so check the fields before the
-       credentials are cached: an empty field, or one with whitespace or
-       control characters, would fail every S3 request as an opaque 403, and
-       an Expiration that does not parse would defeat the refresh check. The
-       body is not included in the message, because a wrong-but-2xx response
-       could still contain credential material. */
-    const fields = ['AccessKeyId', 'SecretAccessKey', 'Token', 'Expiration'];
-    for (let i = 0; i < fields.length; i++) {
-        const value = creds ? creds[fields[i]] : undefined;
-        if (typeof value !== 'string' || value === '') {
-            throw `container credentials endpoint response is missing ${fields[i]}`;
-        }
-        if (/[^\x21-\x7e]/.test(value)) {
-            throw `container credentials endpoint response has an invalid ${fields[i]}`;
-        }
-    }
-    const expirationMs = _parseRfc3339Timestamp(creds.Expiration);
-    if (isNaN(expirationMs)) {
-        throw 'container credentials endpoint response has an invalid Expiration';
-    }
 
     return {
         accessKeyId: creds.AccessKeyId,
         secretAccessKey: creds.SecretAccessKey,
         sessionToken: creds.Token,
-        expiration: new Date(expirationMs).toISOString(),
+        expiration: creds.Expiration,
     };
 }
 /**
@@ -1306,6 +1214,5 @@ export default {
     _readStaticCredentials,
     _returnCredentialFetchFailure,
     _tryAcquireCredentialRefreshLock,
-    _resolveContainerCredentialsUri,
-    _parseRfc3339Timestamp
+    _resolveContainerCredentialsUri
 }

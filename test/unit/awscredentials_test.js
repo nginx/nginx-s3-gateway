@@ -1985,18 +1985,15 @@ function testWriteInvalidCredentials() {
  * Runs fetchCredentials with ngx.fetch mocked to record the URL and the
  * Authorization header it was called with, and to answer with credentials.
  *
- * @returns {Promise<{url: string, authorization: string|undefined, host: string|undefined}>}
+ * @returns {Promise<{url: string, authorization: string|undefined}>}
  */
 async function fetchWithRecordingMock() {
-    const recorded = {url: null, authorization: undefined, host: undefined};
+    const recorded = {url: null, authorization: undefined};
     globalThis.ngx.fetch = function(url, options) {
         console.log(' fetching container credentials from ' + url);
         recorded.url = url;
         if (options && options.headers && 'Authorization' in options.headers) {
             recorded.authorization = options.headers['Authorization'].toString();
-        }
-        if (options && options.headers && 'Host' in options.headers) {
-            recorded.host = options.headers['Host'].toString();
         }
         return Promise.resolve({
             ok: true,
@@ -2103,8 +2100,6 @@ function testResolveContainerCredentialsUriChecks() {
         'http://169.254.170.23/v1/credentials',
         'http://[fd00:ec2::23]/v1/credentials',
         'http://[FD00:EC2::23]/v1/credentials',
-        'http://localhost:8080/creds',
-        'http://LOCALHOST/creds',
         'http://127.0.0.1:1/creds',
         'http://127.0.0.1:65535/creds',
     ];
@@ -2119,8 +2114,10 @@ function testResolveContainerCredentialsUriChecks() {
         '169.254.170.2/creds',
         'http:///creds',
         'http://[]/creds',
-        /* Other host names are refused over http: NGINX resolves them
-           through DNS, not /etc/hosts. */
+        /* Host names are refused over http: NGINX resolves them through
+           DNS, not /etc/hosts. */
+        'http://localhost:8080/creds',
+        'http://LOCALHOST/creds',
         'http://localhost.example.com/creds',
         'http://127.0.0.999/creds',
         /* NGINX refuses these ports only at fetch time. */
@@ -2190,114 +2187,6 @@ async function testContainerFullUriDisallowedHostIsNotFetched() {
     }
 }
 
-async function testContainerFullUriIncompleteResponseIsRejected() {
-    printHeader('testContainerFullUriIncompleteResponseIsRejected');
-    clearProviderEnv();
-    process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] = CONTAINER_CREDS_FULL_URI;
-    process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'] = 'A_PLAIN_TOKEN';
-    /* Each body lacks one usable field, so none may be cached. */
-    const bodies = [
-        {},
-        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {AccessKeyId: ''}),
-        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {SecretAccessKey: undefined}),
-        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {Token: 42}),
-        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {Expiration: undefined}),
-        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {Expiration: 'not a date'}),
-        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {Expiration: '2099-13-45T99:00:00Z'}),
-        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {Expiration: 'Tue, 01 Jan 2099 00:00:00 GMT'}),
-        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {Expiration: '+275760-09-13T00:00:00.000Z'}),
-        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {AccessKeyId: 'AN_ACCESS\nKEY_ID'}),
-        Object.assign({}, MOCK_AWS_CREDS_RESPONSE, {Token: 'A SECURITY TOKEN'}),
-    ];
-
-    try {
-        for (let i = 0; i < bodies.length; i++) {
-            const state = {returnedCode: null};
-            globalThis.ngx.fetch = function() {
-                return Promise.resolve({
-                    ok: true,
-                    json: function() {
-                        return Promise.resolve(bodies[i]);
-                    },
-                });
-            };
-            await awscred.fetchCredentials(makeRecordingRequest(state));
-            if (state.returnedCode !== 500) {
-                throw `Expected an incomplete response (case ${i}) to fail with 500, got: ` +
-                    state.returnedCode;
-            }
-        }
-    } finally {
-        clearProviderEnv();
-    }
-}
-
-function testParseRfc3339Timestamp() {
-    printHeader('testParseRfc3339Timestamp');
-    const valid = {
-        '2026-12-10T19:00:00Z': '2026-12-10T19:00:00.000Z',
-        '2026-12-10T19:00:00.123Z': '2026-12-10T19:00:00.123Z',
-        '2026-12-10T19:00:00+00:00': '2026-12-10T19:00:00.000Z',
-        '2026-12-10T14:00:00-05:00': '2026-12-10T19:00:00.000Z',
-        '2026-12-11T00:30:00.5+05:30': '2026-12-10T19:00:00.500Z',
-        '2026-12-10t19:00:00z': '2026-12-10T19:00:00.000Z',
-        '2024-02-29T00:00:00Z': '2024-02-29T00:00:00.000Z',
-        '2000-02-29T00:00:00Z': '2000-02-29T00:00:00.000Z',
-        '2026-01-01T00:30:00+01:00': '2025-12-31T23:30:00.000Z',
-        /* Date.UTC would read these years as 1950 and 1904. */
-        '0050-06-01T00:00:00Z': '0050-06-01T00:00:00.000Z',
-        '0004-02-29T00:00:00Z': '0004-02-29T00:00:00.000Z',
-    };
-    const invalid = [
-        '', '2026-12-10', '2026-12-10 19:00:00Z', '2026-12-10T19:00:00',
-        '2023-02-29T00:00:00Z', '1900-02-29T00:00:00Z', '2026-04-31T00:00:00Z',
-        '2026-13-01T00:00:00Z', '2026-12-10T24:00:00Z',
-        '2026-12-10T19:00:00+24:00', '+275760-09-13T00:00:00.000Z',
-        'Tue, 01 Jan 2099 00:00:00 GMT', '2026-12-10T19:00:00Z ',
-    ];
-    Object.keys(valid).forEach(function(value) {
-        const ms = awscred._parseRfc3339Timestamp(value);
-        const actual = isNaN(ms) ? 'NaN' : new Date(ms).toISOString();
-        if (actual !== valid[value]) {
-            throw `Expected ${value} to parse as ${valid[value]}, got ${actual}`;
-        }
-    });
-    invalid.forEach(function(value) {
-        if (!isNaN(awscred._parseRfc3339Timestamp(value))) {
-            throw `Expected ${value} to be refused as an RFC 3339 timestamp`;
-        }
-    });
-}
-
-async function testContainerFullUriOffsetExpirationIsNormalized() {
-    printHeader('testContainerFullUriOffsetExpirationIsNormalized');
-    clearProviderEnv();
-    process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] = CONTAINER_CREDS_FULL_URI;
-    /* An emulator may send a numeric offset, which njs's Date.parse cannot
-       read; the cached value must be one the refresh check can. */
-    const body = Object.assign({}, MOCK_AWS_CREDS_RESPONSE,
-        {Expiration: '2099-12-10T14:00:00-05:00'});
-    globalThis.ngx.fetch = function() {
-        return Promise.resolve({
-            ok: true,
-            json: function() {
-                return Promise.resolve(body);
-            },
-        });
-    };
-
-    try {
-        await awscred.fetchCredentials(makeExpect200Request());
-        const credentials = awscred.readCredentials({});
-        if (!credentials || credentials.expiration !== '2099-12-10T19:00:00.000Z') {
-            throw 'Expected the offset Expiration to be cached as 2099-12-10T19:00:00.000Z, got: ' +
-                (credentials ? credentials.expiration : credentials);
-        }
-    } finally {
-        clearProviderEnv();
-    }
-}
-
 async function testContainerAuthorizationTokenWithNewlineIsRejected() {
     printHeader('testContainerAuthorizationTokenWithNewlineIsRejected');
     clearProviderEnv();
@@ -2350,42 +2239,19 @@ function testResolveContainerCredentialsUriTarget() {
     printHeader('testResolveContainerCredentialsUriTarget');
     clearProviderEnv();
     const cases = [
-        /* The AWS IoT Greengrass token exchange service URI shape. */
-        ['http://localhost:2016/2016-11-01/credentialprovider/',
-            'http://127.0.0.1:2016/2016-11-01/credentialprovider/', 'localhost:2016'],
-        ['http://LocalHost/creds', 'http://127.0.0.1/creds', 'LocalHost'],
-        ['http://127.0.0.1:8080/creds?x=1#fragment', 'http://127.0.0.1:8080/creds?x=1', undefined],
-        ['http://[fd00:ec2::23]/v1/credentials', 'http://[fd00:ec2::23]/v1/credentials', undefined],
-        /* https keeps the host name, so the certificate still matches it. */
-        ['https://localhost:8443/creds', 'https://localhost:8443/creds', undefined],
+        ['http://127.0.0.1:8080/creds?x=1#fragment', 'http://127.0.0.1:8080/creds?x=1'],
+        ['http://[fd00:ec2::23]/v1/credentials', 'http://[fd00:ec2::23]/v1/credentials'],
+        ['https://localhost:8443/creds', 'https://localhost:8443/creds'],
     ];
     try {
         cases.forEach(function(c) {
             const target = awscred._resolveContainerCredentialsUri(c[0]);
-            if (target.uri !== c[1] || target.host !== c[2]) {
+            if (target !== c[1]) {
                 throw `Unexpected fetch target for ${c[0]}.\n` +
-                    `Actual:   [${target.uri} ${target.host}]\n` +
-                    `Expected: [${c[1]} ${c[2]}]`;
+                    `Actual:   [${target}]\n` +
+                    `Expected: [${c[1]}]`;
             }
         });
-    } finally {
-        clearProviderEnv();
-    }
-}
-
-async function testContainerFullUriLocalhostFetchesLoopback() {
-    printHeader('testContainerFullUriLocalhostFetchesLoopback');
-    clearProviderEnv();
-    process.env['AWS_CONTAINER_CREDENTIALS_FULL_URI'] = 'http://localhost:2016/2016-11-01/credentialprovider/';
-    process.env['AWS_CONTAINER_AUTHORIZATION_TOKEN'] = 'A_PLAIN_TOKEN';
-
-    try {
-        const recorded = await fetchWithRecordingMock();
-        if (recorded.url !== 'http://127.0.0.1:2016/2016-11-01/credentialprovider/' ||
-            recorded.host !== 'localhost:2016' || recorded.authorization !== 'A_PLAIN_TOKEN') {
-            throw 'A plain-http localhost full URI must be fetched from 127.0.0.1 with its Host header.\n' +
-                `Actual: [${recorded.url} ${recorded.host} ${recorded.authorization}]`;
-        }
     } finally {
         clearProviderEnv();
     }
@@ -2468,13 +2334,9 @@ async function test() {
     await testContainerRelativeUriWinsOverFullUri();
     testResolveContainerCredentialsUriChecks();
     await testContainerFullUriDisallowedHostIsNotFetched();
-    await testContainerFullUriIncompleteResponseIsRejected();
-    testParseRfc3339Timestamp();
-    await testContainerFullUriOffsetExpirationIsNormalized();
     await testContainerAuthorizationTokenWithNewlineIsRejected();
     await testContainerEmptyFullUriIsUnset();
     testResolveContainerCredentialsUriTarget();
-    await testContainerFullUriLocalhostFetchesLoopback();
     await testContainerEmptyTokenFileFallsBackToPlainToken();
     await testContainerBlankTokenFileSendsNoAuthorization();
     await testContainerBlankPlainTokenSendsNoAuthorization();

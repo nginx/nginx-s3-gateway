@@ -72,11 +72,6 @@ If you are using [AWS instance profile credentials](https://docs.aws.amazon.com/
 you will need to omit the `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` variables from
 the configuration.
 
-In the container images, the deprecated names `S3_ACCESS_KEY_ID`, `S3_SECRET_KEY`, `AWS_SECRET_KEY` and
-`S3_SESSION_TOKEN` fail startup in every credential mode, including ECS, IMDS, web identity and EKS Pod
-Identity. Rename them to `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, or remove
-them.
-
 When `S3_SERVER_PROTO=https`, the gateway verifies the S3 origin certificate by default using
 `S3_TRUSTED_CERT_PATH`. Public AWS endpoints work with the default system CA bundle. For a
 private or self-signed S3-compatible endpoint, mount the appropriate CA bundle into the
@@ -1136,51 +1131,24 @@ metadata:
 
 The gateway supports the full-URI form of the
 [container credential provider](https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html),
-which EKS Pod Identity uses and other runtimes can use too. It works in the container images only: the standalone
-installer declares these variables for NGINX, but it does not write them to `/etc/nginx/environment` and its
-startup checks do not cover them.
+which EKS Pod Identity uses and other runtimes can use too. This works in the container images only.
 
 - `AWS_CONTAINER_CREDENTIALS_FULL_URI` - URL the gateway fetches credentials from. When it is unset or empty and
   `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` is set, the gateway uses the EKS Pod Identity Agent at
   `http://169.254.170.23/v1/credentials`.
 - `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` - file whose contents, trimmed, are sent as the `Authorization` header.
-- `AWS_CONTAINER_AUTHORIZATION_TOKEN` - token sent as the `Authorization` header when there is no token file. An
-  empty value counts as unset. Prefer the token file where you can: an environment variable shows up in
-  `docker inspect`, `kubectl describe pod` and ECS task definitions.
+- `AWS_CONTAINER_AUTHORIZATION_TOKEN` - token sent as the `Authorization` header when there is no token file.
 
-A token containing CR or LF is rejected, as botocore and the Go SDK do; other control characters are sent as they
-are. `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` (ECS) and `AWS_WEB_IDENTITY_TOKEN_FILE` take precedence over the full
-URI.
-
-The full URI must be an `http` or `https` URL of visible ASCII characters whose host is a DNS name or an IP address
-(IPv6 in brackets, IPv4 without), with an optional port from 1 to 65535. An `https` URL may name any host. A plain
-`http` URL may name only `localhost`, `127.0.0.0/8`, `[::1]`, `169.254.170.2`, `169.254.170.23` or `[fd00:ec2::23]`.
-botocore and the AWS SDK for JavaScript allow these hosts too. They also accept a few other spellings of the loopback
-addresses, which the gateway refuses: both accept long-form IPv6 such as `[0:0:0:0:0:0:0:1]`, and the JavaScript SDK
-also accepts short IPv4 such as `127.1`. The gateway fetches `localhost`, which the AWS IoT Greengrass token exchange
-service uses, from `127.0.0.1` with the original `Host` header: the NGINX resolver (see `DNS_RESOLVERS`) looks host
-names up in DNS and does not read `/etc/hosts`. Other host names are refused over `http` for the same reason. An
-`https://localhost` URL is not rewritten, so that the certificate name check still works: NGINX looks `localhost` up
-through `DNS_RESOLVERS`, which must answer for it. The container refuses to start with a full URI that breaks these
-rules.
-
-The endpoint must return `AccessKeyId`, `SecretAccessKey`, `Token` and an RFC 3339 `Expiration` with a time zone,
-such as `2026-01-01T00:00:00Z` or `2026-01-01T00:00:00+00:00`. A response missing any of them, or an `Expiration`
-without a zone, fails the credential fetch.
-
-A gateway container on a Greengrass core device must use the host network (for example `docker run --network host`),
-because the token exchange service listens on the device's own loopback; on a bridge network `127.0.0.1` is the
-container's loopback and every credential fetch fails.
+`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` (ECS) and `AWS_WEB_IDENTITY_TOKEN_FILE` take precedence over the full URI.
+As in the AWS SDKs, an `https` URL may name any host, but a plain `http` URL may name only `127.0.0.0/8`, `[::1]`,
+`169.254.170.2`, `169.254.170.23` or `[fd00:ec2::23]`. Host names, `localhost` included, are refused over `http`,
+because NGINX resolves them through DNS rather than `/etc/hosts`. A refused URI fails each credential fetch with an
+error in the log.
 
 Notes:
 
 - Requires `AWS_SIGS_VERSION=4`, because these credentials always include a session token.
-- An `https` endpoint needs `JS_TRUSTED_CERT_PATH`, even with a public certificate: without it, NGINX has no
-  trusted certificate authorities for credential fetches and the TLS handshake fails. For a public endpoint, set it
-  to `/etc/ssl/certs/ca-certificates.crt`.
-- The gateway makes one request per refresh, with no retries, and waits up to the NGINX `js_fetch_timeout` default
-  of 60 seconds. As with the other credential providers, cached credentials keep being served while a refresh fails,
-  until they expire.
+- An `https` endpoint needs `JS_TRUSTED_CERT_PATH`, for example `/etc/ssl/certs/ca-certificates.crt`.
 
 ## Troubleshooting
 
