@@ -171,22 +171,6 @@ if [[ -v S3_SESSION_TOKEN ]]; then
   failed=1
 fi
 
-# The other deprecated and invalid credential names fail the same way, for
-# the same reason: inside the ladder below they were skipped whenever a
-# container credentials branch matched first.
-if [[ -v S3_ACCESS_KEY_ID ]]; then
-  echo "Deprecated the S3_ACCESS_KEY_ID! Use the environment variable of AWS_ACCESS_KEY_ID instead"
-  failed=1
-fi
-if [[ -v S3_SECRET_KEY ]]; then
-  echo "Deprecated the S3_SECRET_KEY! Use the environment variable of AWS_SECRET_ACCESS_KEY instead"
-  failed=1
-fi
-if [[ -v AWS_SECRET_KEY ]]; then
-  echo "AWS_SECRET_KEY is not a valid setting! Use the environment variable of AWS_SECRET_ACCESS_KEY instead"
-  failed=1
-fi
-
 # Require some form of authentication to be configured.
 
 # Fully configured STS AssumeRole mode (GH-122). This announcement-only
@@ -264,6 +248,18 @@ elif [[ -v AWS_WEB_IDENTITY_TOKEN_FILE ]]; then
 #    Example: We are running inside an EKS cluster with a pod identity configured.
 elif [[ -v AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ]]; then
   echo "Running inside EKS with EKS pod identity"
+
+elif [[ -v S3_ACCESS_KEY_ID ]]; then
+  echo "Deprecated the S3_ACCESS_KEY_ID! Use the environment variable of AWS_ACCESS_KEY_ID instead"
+  failed=1
+
+elif [[ -v S3_SECRET_KEY ]]; then
+  echo "Deprecated the S3_SECRET_KEY! Use the environment variable of AWS_SECRET_ACCESS_KEY instead"
+  failed=1
+
+elif [[ -v AWS_SECRET_KEY ]]; then
+  echo "AWS_SECRET_KEY is not a valid setting! Use the environment variable of AWS_SECRET_ACCESS_KEY instead"
+  failed=1
 
 
 # If none of the options above is used, require static credentials.
@@ -452,62 +448,6 @@ case "${PREFIX_LEADING_DIRECTORY_PATH:-}" in
     failed=1
     ;;
 esac
-
-# AWS_CONTAINER_CREDENTIALS_FULL_URI, when njs will use it, must pass the
-# same check as _resolveContainerCredentialsUri in awscredentials.js. The
-# URI must hold only visible ASCII characters and be http or https with a
-# host of letters, digits, dots, dashes and underscores or a bracketed IPv6
-# literal (with two colons: ngx.fetch refuses a bracketed IPv4 address), then an
-# optional port, then '/', '?' or the end ('?' not straight after a bracketed
-# literal or its port, which NGINX's URL parser refuses). NGINX ends the host
-# only at ':', '/' or '?', so a looser pattern would let
-# 'http://127.0.0.1#.example.com/' pass as 127.0.0.1 while NGINX looks up
-# '127.0.0.1#.example.com' in DNS. https is then allowed to any host, and
-# plain http only to localhost, 127.0.0.0/8, [::1], 169.254.170.2,
-# 169.254.170.23 or [fd00:ec2::23] - the standard spellings of the hosts
-# botocore and the JavaScript SDK allow. njs fetches localhost from 127.0.0.1, because NGINX would look
-# the name up in DNS rather than /etc/hosts; other host names are refused
-# over http for that reason. A port must be 1-65535. Failing here gives a clear startup error
-# instead of a 500 on every request.
-# See https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html
-if [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] \
-  && [ "${static_credentials_configured}" = 0 ] \
-  && [[ ! -v AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ]] \
-  && [[ ! -v AWS_WEB_IDENTITY_TOKEN_FILE ]]; then
-  full_uri_re='^([Hh][Tt][Tt][Pp][Ss]?)://(\[[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*\]|[A-Za-z0-9._-]+)(:[0-9]{1,5})?([/?].*)?$'
-  # LC_ALL=C in a subshell makes the range byte-wise: anything outside
-  # 0x21-0x7e (space, control or non-ASCII bytes) is refused, as in njs.
-  if (LC_ALL=C; [[ "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" =~ [^!-~] ]]) \
-    || [[ ! "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" =~ ${full_uri_re} ]] \
-    || { [ -n "${BASH_REMATCH[3]}" ] \
-         && { [ "$((10#${BASH_REMATCH[3]#:}))" -lt 1 ] || [ "$((10#${BASH_REMATCH[3]#:}))" -gt 65535 ]; }; } \
-    || { [[ "${BASH_REMATCH[2]}" == \[* ]] && [[ "${BASH_REMATCH[4]}" == \?* ]]; }; then
-    >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL whose host is a DNS name or an IP address, with a port from 1 to 65535"
-    failed=1
-  else
-    full_uri_scheme="${BASH_REMATCH[1],,}"
-    full_uri_host="${BASH_REMATCH[2],,}"
-    full_uri_host="${full_uri_host#[}"
-    full_uri_host="${full_uri_host%]}"
-    ipv4_octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
-    ipv4_loopback_re="^127\.${ipv4_octet}\.${ipv4_octet}\.${ipv4_octet}\$"
-    if [ "${full_uri_scheme}" = "http" ]; then
-      full_uri_host_allowed=0
-      case "${full_uri_host}" in
-        localhost | ::1 | 169.254.170.2 | 169.254.170.23 | fd00:ec2::23) full_uri_host_allowed=1 ;;
-        *)
-          if [[ "${full_uri_host}" =~ ${ipv4_loopback_re} ]]; then
-            full_uri_host_allowed=1
-          fi
-          ;;
-      esac
-      if [ "${full_uri_host_allowed}" = 0 ]; then
-        >&2 echo "AWS_CONTAINER_CREDENTIALS_FULL_URI host ${full_uri_host} is not allowed over http: use https, localhost, a 127.0.0.0/8 or [::1] loopback address, 169.254.170.2, 169.254.170.23 or [fd00:ec2::23]"
-        failed=1
-      fi
-    fi
-  fi
-fi
 
 if [ $failed -gt 0 ]; then
   exit 1

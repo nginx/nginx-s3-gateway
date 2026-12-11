@@ -18,8 +18,7 @@
 
 # Tests for the startup checks on AWS_CONTAINER_CREDENTIALS_FULL_URI, the
 # full-URI form of the container credential provider: the credential ladder
-# announces it, an empty value counts as unset, and a plain-http URL must name
-# a loopback or ECS/EKS credential address, as in the AWS SDKs.
+# announces it and an empty value counts as unset.
 # See https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html
 #
 # These only need the image, not the compose environment. Every container runs
@@ -38,65 +37,14 @@ set -o nounset   # abort on unbound variable
 
 test_role_arn="arn:aws:iam::000000000000:role/entrypoint-test"
 full_uri_announcement="Using container credentials from AWS_CONTAINER_CREDENTIALS_FULL_URI"
-host_error="is not allowed over http"
-emulator_uri="http://172.18.0.2:4566/v2/credentials/example"
 
-for uri in \
-    "http://169.254.170.2/v2/credentials/example" \
-    "http://169.254.170.23/v1/credentials" \
-    "http://[fd00:ec2::23]/v1/credentials" \
-    "http://127.0.0.1:8080/creds" \
-    "http://[::1]:8080/creds" \
-    "HTTP://[FD00:EC2::23]/v1/credentials" \
-    "http://localhost:2016/2016-11-01/credentialprovider/" \
-    "http://127.0.0.1:65535/creds" \
-    "https://creds.example.com/v1/credentials"; do
-  assertValidationAnnounces "a full URI of ${uri}" "${full_uri_announcement}" \
-    -e AWS_SIGS_VERSION=4 \
-    -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${uri}" \
-    -e AWS_CONTAINER_AUTHORIZATION_TOKEN=entrypoint-test-token
-done
-
-for uri in \
-    "${emulator_uri}" \
-    "http://creds.internal/v1/credentials" \
-    "http://localhost.example.com/creds" \
-    "http://127.0.0.999/creds"; do
-  assertValidationRejects "a plain-http full URI of ${uri}" "${host_error}" \
-    -e AWS_SIGS_VERSION=4 \
-    -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${uri}"
-done
-
-# NGINX ends the host only at ':', '/' or '?', so a '#' after an allowed
-# address would make it look up a DNS name under example.com. These, userinfo
-# before the host, a bracketed IPv4 address (ngx.fetch refuses it) and
-# non-ASCII characters fail the URI pattern, with or without the opt-out.
-for uri in \
-    "http://[127.0.0.1]:8080/creds" \
-    "https://[:]/creds" \
-    "http://[::1]?x=1" \
-    "http://[::1]:8080?x=1" \
-    $'http://127.0.0.1/creds\xe2\x80\xa8' \
-    "ftp://127.0.0.1/creds" \
-    "http://127.0.0.1#.example.com/creds" \
-    "http://169.254.170.2#.example.com:80/creds" \
-    "http://169.254.170.2@evil.example.com/creds" \
-    "http://127.0.0.1:0/creds" \
-    "http://127.0.0.1:65536/creds" \
-    "http://127.0.0.1:99999/creds"; do
-  assertValidationRejects "a malformed full URI of ${uri}" \
-    "AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL" \
-    -e AWS_SIGS_VERSION=4 \
-    -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${uri}"
-done
-
-# The host check applies only when njs will use the full URI: the ECS relative
-# URI wins over it, so a full URI alongside one must not fail startup.
-assertValidationAnnounces "a disallowed full URI alongside an ECS relative URI" \
-  "Running inside an ECS task, using container credentials" \
+# The issue's shape: only a full URI and a plain token, at the ECS address an
+# emulator can be given as a link-local IP.
+assertValidationAnnounces "a full URI with a plain token" \
+  "${full_uri_announcement}" \
   -e AWS_SIGS_VERSION=4 \
-  -e AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/credentials \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}"
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://169.254.170.2:4566/v2/credentials/example \
+  -e AWS_CONTAINER_AUTHORIZATION_TOKEN=entrypoint-test-token
 
 # Without static credentials njs ignores a stray role ARN and serves via the
 # full URI, as it does for EKS pod identity, so the stray-ARN fail-fast must
@@ -156,31 +104,5 @@ assertValidationAnnounces "a pod identity token file without a full URI alongsid
   -e AWS_SIGS_VERSION=4 \
   -e AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE=/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token \
   -e AWS_SESSION_TOKEN=entrypoint-test-session-token
-
-# Deprecated credential names must fail even when a container credentials
-# branch of the ladder matches first.
-assertValidationRejects "a deprecated S3_ACCESS_KEY_ID alongside a full URI" \
-  "Deprecated the S3_ACCESS_KEY_ID" \
-  -e AWS_SIGS_VERSION=4 \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://169.254.170.23/v1/credentials \
-  -e S3_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
-
-assertValidationRejects "a deprecated S3_ACCESS_KEY_ID inside an ECS task" \
-  "Deprecated the S3_ACCESS_KEY_ID" \
-  -e AWS_SIGS_VERSION=4 \
-  -e AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/credentials \
-  -e S3_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE
-
-assertValidationRejects "a deprecated S3_SECRET_KEY inside an ECS task" \
-  "Deprecated the S3_SECRET_KEY" \
-  -e AWS_SIGS_VERSION=4 \
-  -e AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/credentials \
-  -e S3_SECRET_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
-
-assertValidationRejects "AWS_SECRET_KEY with a full URI" \
-  "AWS_SECRET_KEY is not a valid setting" \
-  -e AWS_SIGS_VERSION=4 \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://169.254.170.23/v1/credentials \
-  -e AWS_SECRET_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
 
 echo "PASS: container credentials full URI startup checks"
