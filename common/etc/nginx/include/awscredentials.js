@@ -819,9 +819,7 @@ async function _fetchEC2RoleCredentials(r) {
  * https is then allowed to any host. Plain http is allowed only to
  * 127.0.0.0/8, CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS or 'localhost', so the
  * authorization token and the returned credentials never cross the network
- * in clear text. CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true lifts the host
- * check, but not the URI checks, for local AWS emulators that serve container
- * credentials from their own address over http.
+ * in clear text.
  *
  * A plain-http 'localhost' (the AWS IoT Greengrass token exchange service
  * hands out http://localhost:<port>/...) is fetched from 127.0.0.1 with the
@@ -849,18 +847,13 @@ function _resolveContainerCredentialsUri(uri) {
         return {uri: `http://127.0.0.1${portSuffix}${rest}`, host: `${match[2]}${portSuffix}`};
     }
     const result = {uri: `${match[1]}://${match[2]}${portSuffix}${rest}`, host: undefined};
-    if (scheme === 'https' ||
-        utils.parseBoolean(process.env['CONTAINER_CREDENTIALS_ALLOW_ANY_HOST'])) {
-        return result;
-    }
-    if (CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS.indexOf(host) !== -1 ||
+    if (scheme === 'https' || CONTAINER_CREDENTIALS_HTTP_ALLOWED_IPS.indexOf(host) !== -1 ||
         IPV4_LOOPBACK_PATTERN.test(host)) {
         return result;
     }
     throw new Error(`AWS_CONTAINER_CREDENTIALS_FULL_URI host ${host} is not allowed over http: ` +
         'use https, localhost, a 127.0.0.0/8 or [::1] loopback address, 169.254.170.2, ' +
-        '169.254.170.23 or [fd00:ec2::23], or set CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true ' +
-        'for a local emulator');
+        '169.254.170.23 or [fd00:ec2::23]');
 }
 
 /**

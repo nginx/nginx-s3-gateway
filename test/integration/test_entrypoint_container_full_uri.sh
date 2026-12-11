@@ -19,8 +19,7 @@
 # Tests for the startup checks on AWS_CONTAINER_CREDENTIALS_FULL_URI, the
 # full-URI form of the container credential provider: the credential ladder
 # announces it, an empty value counts as unset, and a plain-http URL must name
-# a loopback or ECS/EKS credential address unless
-# CONTAINER_CREDENTIALS_ALLOW_ANY_HOST is true, as in the AWS SDKs.
+# a loopback or ECS/EKS credential address, as in the AWS SDKs.
 # See https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html
 #
 # These only need the image, not the compose environment. Every container runs
@@ -90,39 +89,6 @@ for uri in \
     -e AWS_SIGS_VERSION=4 \
     -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${uri}"
 done
-
-assertValidationRejects "a malformed full URI with CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true" \
-  "AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL" \
-  -e AWS_SIGS_VERSION=4 \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI="http://172.18.0.2#.example.com/creds" \
-  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
-
-assertValidationAnnounces "an emulator full URI with CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true" \
-  "WARNING: CONTAINER_CREDENTIALS_ALLOW_ANY_HOST is true" \
-  -e AWS_SIGS_VERSION=4 \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}" \
-  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
-
-# Compose service names may contain '_'.
-assertValidationAnnounces "an emulator service name with an underscore and CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true" \
-  "WARNING: CONTAINER_CREDENTIALS_ALLOW_ANY_HOST is true - fetching container credentials from local_emulator" \
-  -e AWS_SIGS_VERSION=4 \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://local_emulator:4566/v2/credentials/example \
-  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
-
-# The warning names a host the check would have refused; an allowed host
-# needs no opt-out, so it gets no warning.
-assertValidationAcceptsWithout "an allowed host with CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true, without a warning" \
-  "WARNING: CONTAINER_CREDENTIALS_ALLOW_ANY_HOST" \
-  -e AWS_SIGS_VERSION=4 \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://169.254.170.23/v1/credentials \
-  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
-
-assertValidationRejects "an emulator full URI with CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=false" \
-  "${host_error}" \
-  -e AWS_SIGS_VERSION=4 \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}" \
-  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=false
 
 # The host check applies only when njs will use the full URI: the ECS relative
 # URI wins over it, so a full URI alongside one must not fail startup.
@@ -216,55 +182,5 @@ assertValidationRejects "AWS_SECRET_KEY with a full URI" \
   -e AWS_SIGS_VERSION=4 \
   -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://169.254.170.23/v1/credentials \
   -e AWS_SECRET_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY
-
-# The settings banner reports the opt-out as in effect only when the full URI
-# is the credential source and is a plain-http URI to a host the check would
-# refuse.
-assertBannerContains "the opt-out in effect for a plain-http full URI" \
-  "Container Credentials From Any Host: enabled" \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}" \
-  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
-
-assertBannerContains "the opt-out in effect for a DNS name that starts with 127." \
-  "Container Credentials From Any Host: enabled" \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://127.0.0.1.example.com/creds \
-  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
-
-assertBannerContains "the opt-out set with a 127.0.0.0/8 address" \
-  "Container Credentials From Any Host: set, not in effect" \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://127.0.0.2:8080/creds \
-  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
-
-assertBannerContains "the opt-out set with an IPv6 allowed address" \
-  "Container Credentials From Any Host: set, not in effect" \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://[fd00:ec2::23]/v1/credentials \
-  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
-
-assertBannerContains "the opt-out set without a plain-http full URI" \
-  "Container Credentials From Any Host: set, not in effect" \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=https://creds.example.com/v1/credentials \
-  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
-
-assertBannerContains "the opt-out set with an allowed plain-http host" \
-  "Container Credentials From Any Host: set, not in effect" \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://localhost:2016/2016-11-01/credentialprovider/ \
-  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
-
-assertBannerContains "the opt-out set while an ECS relative URI wins" \
-  "Container Credentials From Any Host: set, not in effect" \
-  -e AWS_CONTAINER_CREDENTIALS_RELATIVE_URI=/credentials \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}" \
-  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
-
-assertBannerContains "the opt-out set while static credentials win" \
-  "Container Credentials From Any Host: set, not in effect" \
-  -e AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE \
-  -e AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}" \
-  -e CONTAINER_CREDENTIALS_ALLOW_ANY_HOST=true
-
-assertBannerContains "the opt-out off by default" \
-  "Container Credentials From Any Host: disabled" \
-  -e AWS_CONTAINER_CREDENTIALS_FULL_URI="${emulator_uri}"
 
 echo "PASS: container credentials full URI startup checks"
