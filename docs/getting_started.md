@@ -10,6 +10,7 @@
 [Running Using AWS Instance Profile Credentials](#running-using-aws-instance-profile-credentials)  
 [Running on EKS with IAM roles for service accounts](#running-on-eks-with-iam-roles-for-service-accounts)  
 [Running on EKS with EKS Pod Identities](#running-on-eks-with-eks-pod-identities)  
+[Running with Another Container Credentials Endpoint](#running-with-another-container-credentials-endpoint)  
 [Troubleshooting](#troubleshooting)  
 
 ## Configuration
@@ -1108,10 +1109,12 @@ using [Pod Identities](https://docs.aws.amazon.com/eks/latest/userguide/pod-iden
 - [Configure your pods, Deployments, etc to use the Service Account](https://docs.aws.amazon.com/eks/latest/userguide/pod-configuration.html)
 - As soon as the pods/deployments are updated, you will see the couple of Env Variables listed below in the pods.
   - `AWS_CONTAINER_CREDENTIALS_FULL_URI` - Contains the URI of the EKS Pod Identity Agent that will provide the credentials
-  - `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` - Contains the token which will be used to create temporary credentials
-    using the EKS Pod Identity Agent.
+  - `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` - Path of the file holding the token which will be used to create
+    temporary credentials using the EKS Pod Identity Agent.
 - Requires `AWS_SIGS_VERSION=4`: pod identity credentials always include a session token, which v2 signatures cannot
   cover; the container refuses to start otherwise.
+- Other container credentials endpoints are covered in
+  [Running with Another Container Credentials Endpoint](#running-with-another-container-credentials-endpoint).
 
 The minimal set of resources to deploy is the same than for
 [Running on EKS with IAM roles for service accounts](#running-on-eks-with-iam-roles-for-service-accounts), except
@@ -1123,6 +1126,29 @@ kind: ServiceAccount
 metadata:
   name: nginx-s3-gateway
 ```
+
+## Running with Another Container Credentials Endpoint
+
+The gateway supports the full-URI form of the
+[container credential provider](https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html),
+which EKS Pod Identity uses and other runtimes can use too. This works in the container images only.
+
+- `AWS_CONTAINER_CREDENTIALS_FULL_URI` - URL the gateway fetches credentials from. When it is unset or empty and
+  `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` is set, the gateway uses the EKS Pod Identity Agent at
+  `http://169.254.170.23/v1/credentials`.
+- `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` - file whose contents, trimmed, are sent as the `Authorization` header.
+- `AWS_CONTAINER_AUTHORIZATION_TOKEN` - token sent as the `Authorization` header when there is no token file.
+
+`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` (ECS) and `AWS_WEB_IDENTITY_TOKEN_FILE` take precedence over the full URI.
+An `https` URL may name any host. A plain `http` URL may name only `127.0.0.0/8`, `[::1]`, `169.254.170.2`,
+`169.254.170.23` or `[fd00:ec2::23]`. Unlike the AWS SDKs, the gateway refuses host names over `http`, `localhost`
+included, because NGINX resolves them through DNS rather than `/etc/hosts`. A refused URI fails each credential fetch
+with an error in the log.
+
+Notes:
+
+- Requires `AWS_SIGS_VERSION=4`, because these credentials always include a session token.
+- An `https` endpoint needs `JS_TRUSTED_CERT_PATH`, for example `/etc/ssl/certs/ca-certificates.crt`.
 
 ## Troubleshooting
 

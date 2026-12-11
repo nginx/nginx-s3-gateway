@@ -67,6 +67,11 @@ assertValidationRejects "an EKS pod identity token file with signature v2" \
   -e AWS_SIGS_VERSION=2 \
   -e AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE=/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token
 
+assertValidationRejects "container credentials from a full URI with signature v2" \
+  "${guard_error}" \
+  -e AWS_SIGS_VERSION=2 \
+  -e AWS_CONTAINER_CREDENTIALS_FULL_URI=http://169.254.170.23/v1/credentials
+
 # One-sided static credentials count as unconfigured: njs requires both
 # halves of the pair and would fall through to the container credentials at
 # request time.

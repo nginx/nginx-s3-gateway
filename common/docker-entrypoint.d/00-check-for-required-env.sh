@@ -193,16 +193,36 @@ elif [[ -v AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ]]; then
 # would otherwise be silently ignored at request time (njs falls through to
 # the instance credential providers without statics) - and it fails unless
 # a provider njs would actually use is configured: the ECS branch above
-# already wins by ordering, and EKS pod identity is exempted here for the
-# same reason (njs serves via pod identity and ignores the stray ARN). The
+# already wins by ordering, and EKS pod identity and any other full-URI
+# container endpoint are exempted here for the same reason (njs serves via
+# that endpoint and ignores the stray ARN). The
 # check must still come before the session-token and IMDS branches so that
 # neither temporary source credentials nor an IMDS-capable host skips the
 # requirement.
 # See https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html
-elif [ "${assume_role_selected}" = 1 ] && [[ ! -v AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ]]; then
+elif [ "${assume_role_selected}" = 1 ] && [[ ! -v AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ]] \
+  && { [ -z "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] || [[ -v AWS_WEB_IDENTITY_TOKEN_FILE ]]; }; then
   echo "AWS_ROLE_ARN selects STS AssumeRole mode, but the static credentials that must sign the AssumeRole request are missing - add them or remove AWS_ROLE_ARN"
   requireStaticCredential "AWS_ACCESS_KEY_ID"
   requireStaticCredential "AWS_SECRET_ACCESS_KEY"
+
+# e) Using container credentials from a full URI, or from the EKS Pod Identity
+#    agent when only its token file is set (EKS Pod Identity sets both). njs
+#    uses it whenever static credentials and a web identity token file are
+#    absent, so it must be announced before the
+#    session-token and IMDS branches: on an EC2 host they would otherwise
+#    name a provider the gateway does not use.
+#    See https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html
+elif { [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] || [[ -v AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ]]; } \
+  && [ "${static_credentials_configured}" = 0 ] \
+  && [[ ! -v AWS_WEB_IDENTITY_TOKEN_FILE ]]; then
+  eks_agent_uri_re='^[Hh][Tt][Tt][Pp]://(169\.254\.170\.23|\[[Ff][Dd]00:[Ee][Cc]2::23\])([:/?]|$)'
+  if [ -z "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}" ] || { [ -n "${AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE:-}" ] \
+    && [[ "${AWS_CONTAINER_CREDENTIALS_FULL_URI}" =~ ${eks_agent_uri_re} ]]; }; then
+    echo "Running inside EKS with EKS pod identity"
+  else
+    echo "Using container credentials from AWS_CONTAINER_CREDENTIALS_FULL_URI"
+  fi
 
 elif [[ -v AWS_SESSION_TOKEN ]] || [[ -v AWS_SESSION_TOKEN_FILE ]]; then
   echo "S3 Session token specified - not using IMDS for credentials"
