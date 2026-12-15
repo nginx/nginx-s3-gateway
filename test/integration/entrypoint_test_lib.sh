@@ -145,7 +145,7 @@ assertValidationAccepts() {
   shift
 
   _assertValidationAccepted "Entrypoint validation must accept ${description}" \
-    "${description}" "" "$@"
+    "${description}" "" "" "$@"
 }
 
 # Accepts like assertValidationAccepts and additionally requires the credential
@@ -159,16 +159,27 @@ assertValidationAnnounces() {
   shift 2
 
   _assertValidationAccepted "Entrypoint validation must accept and announce ${description}" \
-    "${description}" "${expected_fragment}" "$@"
+    "${description}" "${expected_fragment}" "" "$@"
 }
 
-# _assertValidationAccepted <progress_message> <description> <expected_fragment> [extra docker run args...]
+# assertValidationAcceptsWithout <description> <forbidden_fragment> [extra docker run args...]
+assertValidationAcceptsWithout() {
+  local description=$1
+  local forbidden_fragment=$2
+  shift 2
+
+  _assertValidationAccepted "Entrypoint validation must accept without [${forbidden_fragment}] ${description}" \
+    "${description}" "" "${forbidden_fragment}" "$@"
+}
+
+# _assertValidationAccepted <progress_message> <description> <expected_fragment> <forbidden_fragment> [extra docker run args...]
 _assertValidationAccepted() {
   local progress_message=$1
   local description=$2
   local expected_fragment=$3
+  local forbidden_fragment=$4
   local output
-  shift 3
+  shift 4
 
   announceCase "${progress_message}"
 
@@ -178,6 +189,10 @@ _assertValidationAccepted() {
 
   if ! echo "${output}" | grep -qF "${expected_fragment}"; then
     failCase "FAIL: expected the output to contain [${expected_fragment}] for ${description} but got:" \
+      "${output}"
+  fi
+  if [ -n "${forbidden_fragment}" ] && echo "${output}" | grep -qF "${forbidden_fragment}"; then
+    failCase "FAIL: expected the output NOT to contain [${forbidden_fragment}] for ${description} but got:" \
       "${output}"
   fi
 }
