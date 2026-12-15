@@ -656,9 +656,9 @@ async function fetchCredentials(r) {
     else if (utils.areAllEnvVarsSet(['AWS_CONTAINER_CREDENTIALS_FULL_URI']) ||
              utils.areAllEnvVarsSet('AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE')) {
         try {
-            credentials = await _fetchContainerFullUriCredentials(r)
+            credentials = await _fetchContainerFullUriCredentials()
         } catch (e) {
-            r.error(`Could not assume role using EKS pod identity: ${e}`);
+            r.error(`Could not load container credentials: ${e}`);
             _returnCredentialFetchFailure(r, cachedValidUntilMs);
             return;
         }
@@ -823,7 +823,7 @@ async function _fetchEC2RoleCredentials(r) {
  *
  * @param uri {string} value of AWS_CONTAINER_CREDENTIALS_FULL_URI
  * @returns {string} URL to fetch
- * @throws {Error} when the URI is malformed or the host is not allowed
+ * @throws {string} when the URI is malformed or the host is not allowed
  * @private
  */
 function _resolveContainerCredentialsUri(uri) {
@@ -831,8 +831,8 @@ function _resolveContainerCredentialsUri(uri) {
     const port = match && match[3] !== undefined ? parseInt(match[3], 10) : null;
     if (!match || (port !== null && (port < 1 || port > 65535)) ||
         (match[2].charAt(0) === '[' && (match[4] || '').charAt(0) === '?')) {
-        throw new Error('AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL ' +
-            'whose host is a DNS name or an IP address, with a port from 1 to 65535');
+        throw 'AWS_CONTAINER_CREDENTIALS_FULL_URI must be an http or https URL ' +
+            'whose host is a DNS name or an IP address, with a port from 1 to 65535';
     }
     const scheme = match[1].toLowerCase();
     const host = match[2].replace(/^\[|\]$/g, '').toLowerCase();
@@ -842,9 +842,9 @@ function _resolveContainerCredentialsUri(uri) {
         IPV4_LOOPBACK_PATTERN.test(host)) {
         return `${match[1]}://${match[2]}${portSuffix}${rest}`;
     }
-    throw new Error(`AWS_CONTAINER_CREDENTIALS_FULL_URI host ${host} is not allowed over http: ` +
+    throw `AWS_CONTAINER_CREDENTIALS_FULL_URI host ${host} is not allowed over http: ` +
         'use https, a 127.0.0.0/8 or [::1] loopback address, 169.254.170.2, ' +
-        '169.254.170.23 or [fd00:ec2::23]');
+        '169.254.170.23 or [fd00:ec2::23]';
 }
 
 /**
@@ -854,7 +854,7 @@ function _resolveContainerCredentialsUri(uri) {
  * as botocore and the Go SDK do, because it would make an invalid header.
  *
  * @returns {string|undefined} token, or undefined when neither is set
- * @throws {Error} when the token contains CR or LF
+ * @throws {string} when the token contains CR or LF
  * @private
  */
 function _readContainerAuthorizationToken() {
@@ -875,7 +875,7 @@ function _readContainerAuthorizationToken() {
         return undefined;
     }
     if (/[\r\n]/.test(token)) {
-        throw new Error(`The token from ${source} must not contain CR or LF characters`);
+        throw `The token from ${source} must not contain CR or LF characters`;
     }
     return token;
 }

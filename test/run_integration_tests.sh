@@ -56,6 +56,7 @@ no_dep_exit_code=3
 test_dir="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
 test_compose_config="${test_dir}/docker-compose.yaml"
 dynamic_credentials_compose_config="${test_dir}/docker-compose.dynamic-credentials.yaml"
+container_full_uri_compose_config="${test_dir}/docker-compose.container-full-uri.yaml"
 secret_file_credentials_compose_config="${test_dir}/docker-compose.secret-file-credentials.yaml"
 assume_role_compose_config="${test_dir}/docker-compose.assume-role.yaml"
 test_compose_project="${COMPOSE_PROJECT:-ngt}"
@@ -163,6 +164,15 @@ compose_dynamic_credentials() {
   env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
     "${docker_compose_cmd[@]}" --profile dynamic-credentials \
     -f "${test_compose_config}" -f "${dynamic_credentials_compose_config}" \
+    -p "${test_compose_project}" "$@"
+}
+
+compose_container_full_uri() {
+  prepare_compose_env
+
+  env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
+    "${docker_compose_cmd[@]}" --profile dynamic-credentials \
+    -f "${test_compose_config}" -f "${container_full_uri_compose_config}" \
     -p "${test_compose_project}" "$@"
 }
 
@@ -684,6 +694,28 @@ integration_test_predicate_credentials() {
   done
 }
 
+integration_test_container_full_uri() {
+  local credential_logs
+  p "Testing container credentials from AWS_CONTAINER_CREDENTIALS_FULL_URI"
+  compose_container_full_uri down --volumes --remove-orphans || true
+  set_http_test_origin
+
+  COMPOSE_COMPATIBILITY=true AWS_SIGS_VERSION=4 ALLOW_DIRECTORY_LIST=0 PROVIDE_INDEX_PAGE=0 APPEND_SLASH_FOR_POSSIBLE_DIRECTORY=0 STRIP_LEADING_DIRECTORY_PATH="" PREFIX_LEADING_DIRECTORY_PATH="" DIRECTORY_LISTING_PAGE_SIZE="" compose_container_full_uri up -d
+  wait_for_gateway
+  seed_origin_data "${s3_origin_server}"
+
+  assert_gateway_logs_contain "Using container credentials from AWS_CONTAINER_CREDENTIALS_FULL_URI" "full URI startup announcement"
+  assert_request_status 200 "read with full URI container credentials" "${test_server}/a.txt"
+
+  credential_logs="$(compose_container_full_uri logs ecs-credentials 2>&1)"
+  if ! grep -qE '"GET /full-uri-credentials HTTP/[0-9.]+" 200 ' <<< "${credential_logs}"; then
+    e "FAIL: the gateway did not fetch credentials from the full URI with its authorization token"
+    exit "$test_fail_exit_code"
+  fi
+
+  compose_container_full_uri down --volumes --remove-orphans || true
+}
+
 integration_test_dynamic_credentials() {
   p "Testing dynamic credential shared-memory caching"
   # Use the profile-aware config and remove its networks as well as its
@@ -1037,6 +1069,7 @@ integration_test_proxy_ssl
 
 integration_test_predicate_credentials
 integration_test_dynamic_credentials
+integration_test_container_full_uri
 
 integration_test_secret_file_credentials
 

@@ -105,4 +105,16 @@ assertValidationAnnounces "a pod identity token file without a full URI alongsid
   -e AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE=/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token \
   -e AWS_SESSION_TOKEN=entrypoint-test-session-token
 
+announceCase "Entrypoint validation must not announce EKS pod identity when static credentials are set"
+if ! static_output=$(runInImage "${container_setup} && ${check_env}" \
+  -e AWS_SIGS_VERSION=4 \
+  -e AWS_ACCESS_KEY_ID=entrypoint-test-key \
+  -e AWS_SECRET_ACCESS_KEY=entrypoint-test-secret \
+  -e AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE=/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token); then
+  failCase "FAIL: 00-check-for-required-env.sh rejected static credentials with a pod identity token file:" "${static_output}"
+fi
+if echo "${static_output}" | grep -qF "EKS pod identity"; then
+  failCase "FAIL: static credentials with a pod identity token file announced EKS pod identity:" "${static_output}"
+fi
+
 echo "PASS: container credentials full URI startup checks"
