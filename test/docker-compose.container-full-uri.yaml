@@ -1,0 +1,25 @@
+services:
+  nginx-s3-gateway:
+    depends_on:
+      ecs-credentials:
+        condition: service_healthy
+    networks:
+      - default
+      - metadata
+    environment:
+      AWS_ACCESS_KEY_ID: null
+      AWS_SECRET_ACCESS_KEY: null
+      AWS_SESSION_TOKEN: null
+      AWS_CONTAINER_CREDENTIALS_FULL_URI: "http://169.254.170.2/full-uri-credentials"
+      AWS_CONTAINER_AUTHORIZATION_TOKEN: "integration-test-token"
+
+  ecs-credentials:
+    extends:
+      file: docker-compose.dynamic-credentials.yaml
+      service: ecs-credentials
+
+networks:
+  metadata:
+    ipam:
+      config:
+        - subnet: 169.254.170.0/24
